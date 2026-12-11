@@ -118,12 +118,19 @@ and Recorder calls in their adapters.
   or registry conflict.
 - The source adapter reports the external identifier, its actual scope, and
   facts it can verify. The application resolves it to a dwelling, meter, or
-  channel when justified; otherwise it retains an unresolved source reference.
+  channel when justified; otherwise it retains the source reference in
+  `unestablished` association state.
 - Association is confirmed only by the complete trusted automatic rule.
   Similar names, fluids, locations, and readings are not sufficient.
   Fluid validates correspondence but never identifies a meter by itself.
-  Unresolved observations remain available through their source references
+  Unestablished observations remain available through their source references
   without being assigned to a physical meter or exposed as dwelling entities.
+- Associations persist a lifecycle state of `unestablished`, `confirmed`,
+  `temporarily_unverifiable`, or `invalidated`. `unestablished` is for no
+  confirmed proof and may be represented without persistent candidate state;
+  `temporarily_unverifiable` and `invalidated` are persisted only for bindings
+  that were previously confirmed. Ambiguity, missing evidence, and conflict are
+  reasons/counters within diagnostics, not additional lifecycle states.
 - A `MeasurementSelectionPolicy` in the application layer chooses which
   compatible observation backs a Home Assistant value. It is an interface,
   not a hard-coded rule that OCEA always wins. Task 4 defines the actual
@@ -199,8 +206,24 @@ identity is a migration contract, not part of a source adapter.
 
 - Persist stable domain identities (`meter_id`, `dwelling_id`, and any required
   `channel_id`), source references, and explicit associations in the private
-  identity registry. Persist only associations justified by all automatic
-  gates; do not persist unresolved candidates or manual overrides.
+  identity registry. An `unestablished` candidate is not persisted; temporary
+  absence and an explicit invalidation are lifecycle facts and require persistence
+  for a binding that was previously confirmed.
+- For each persisted confirmed, temporary, or invalidated binding, retain the
+  source reference IDs and scopes, the target `meter_id`/`channel_id`, lifecycle
+  state, evidence state, last verification time, and a sanitized reason category
+  for the current state. Store proof sufficient to justify the binding, such as
+  source-verified serial presence and compatibility, fluid compatibility,
+  manufacturer/model agreement or contradiction, uniqueness scope, and
+  `Device.id`/PDS/MQTT reference scope where appropriate.
+- Do not persist raw MQTT payloads, raw OCEA responses, credentials, tokens,
+  dwelling identifiers as diagnostic text, or unnecessary serial values.
+  Physical serial evidence may use only the smallest source-specific digest or
+  already-defined canonical comparison representation needed to evaluate the
+  association and must not become an external entity or log identifier.
+- Persisted invalidation is binding-specific and terminal. It must record enough
+  provenance to prevent automatic revival or reassignment, but must not rewrite
+  historical measurements or existing Recorder statistics.
 - Persist only the minimal history-worker progress needed to resume or correct
   external-statistic imports, using the existing private progress mechanism.
   Treat those progress keys as migration-sensitive; they are not measurement
@@ -264,9 +287,10 @@ Recorder statistic series, not stored in a second measurement database.
 ### Meter association and source selection
 
 1. A source observation identifies its source reference and source scope.
-2. The registry finds the source reference or creates it as unresolved.
+2. The registry finds the source reference or, only for a confirmed binding,
+   creates it in `unestablished` with no persisted candidate facts.
 3. A confirmed match associates it with a stable `meter_id` and, when needed,
-   a `channel_id`; ambiguous matches remain unresolved and do not combine
+   a `channel_id`; ambiguous matches remain `unestablished` and do not combine
    readings.
 4. The application groups compatible observations by meter, resource, and
    quantity kind, then asks the selection policy for the HA-facing value.
@@ -306,9 +330,10 @@ task 8.
 2. **Introduce the core boundary.** Add pure domain/application types without
    changing config entries or entity output. Keep HA imports outside the core.
 3. **Persist identity explicitly.** Add a private registry adapter for stable
-   `meter_id`, necessary `channel_id` values, source references, and confirmed
-   automatic associations. Do not persist unresolved candidates or add a manual
-   reconciliation path. Map OCEA PDS references without assuming that a PDS is a meter.
+   `meter_id`, necessary `channel_id` values, source references, and
+   automatically established associations with their lifecycle state. Do not
+   persist unresolved candidates or add a manual reconciliation path. Map OCEA
+   PDS references without assuming that a PDS is a meter.
 4. **Adapt OCEA incrementally.** Wrap the current client and validated models
    behind the source adapter. Preserve B2C request, cookie, PKCE, redirect, and
    User-Agent behavior; do not replace the authentication flow as part of this

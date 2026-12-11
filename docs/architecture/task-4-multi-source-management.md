@@ -146,7 +146,7 @@ OCEA record.
 
 An exact serial match that is duplicated, missing on either side, or
 contradicted by known manufacturer/model facts remains a candidate or
-unresolved binding. It must not be resolved by nearest name, similar serial,
+`unestablished` binding. It must not be resolved by nearest name, similar serial,
 radio strength, topic proximity, fluid, location, or latest measurement.
 Model agreement can support a candidate but cannot rescue a conflicting
 serial. The implementation must not silently merge or reassign a confirmed
@@ -155,8 +155,60 @@ meter.
 Each source reference may have at most one confirmed `meter_id`; a physical
 meter may have bindings from several sources. These association rules do not
 establish a cardinality between OCEA PDS records and device records. There is
-no manual fallback: an unresolved or contradictory match remains unresolved
-and must not be corrected by a user choice or heuristic.
+no manual fallback: an unresolved or contradictory match remains
+`unestablished` and must not be corrected by a user choice or heuristic.
+
+### Association lifecycle
+
+Persisted source-to-meter bindings use the shared domain states:
+`unestablished`, `confirmed`, `temporarily_unverifiable`, and `invalidated`.
+An unresolved or ambiguous first match is `unestablished` and is not retained
+as a persistent candidate. Only a binding that was previously confirmed enters
+`temporarily_unverifiable` or `invalidated`.
+
+The application changes lifecycle state only from verified evidence:
+
+- `unestablished` -> `confirmed` when discovery or ingestion next supplies every
+  association gate: valid OCEA `Device.id`, verified unique serials, compatible
+  fluid, no contradiction, and no registry conflict.
+- `confirmed` -> `temporarily_unverifiable` when a source becomes unavailable,
+  temporarily omits the reference or equipment, or omits a required serial.
+  This is absence, not replacement or deletion evidence. The meter identity,
+  source reference, and historical attribution remain unchanged.
+- `confirmed` -> `invalidated` when a direct contradiction is known, including
+  serial change, incompatible fluid, conflicting manufacturer/model evidence,
+  loss of uniqueness, or a competing binding that proves the existing proof
+  invariant false.
+- `temporarily_unverifiable` -> `confirmed` when the original evidence becomes
+  available and remains consistent.
+- `temporarily_unverifiable` -> `invalidated` when a direct contradiction is
+  established.
+
+An invalidated binding is terminal for that exact source-reference/binding pair.
+It cannot be revived or reassigned to a different meter from a partial or
+heuristic match. A separate source reference may only become a new confirmed
+association after satisfying every gate again.
+
+The following source changes have distinct outcomes:
+
+| Change | Association outcome | Current/future observations |
+| --- | --- | --- |
+| Source temporarily unavailable | Retain confirmed binding as `temporarily_unverifiable` | No observed value is eligible from the unavailable source; other fresh eligible sources may continue to select |
+| OCEA record disappears from inventory | No replacement inference; retain as `temporarily_unverifiable` | Exclude observations that belong to the unverifiable binding from current meter state |
+| Serial is absent | Retain as `temporarily_unverifiable`; unknown candidate remains `unestablished` | Historical source provenance remains intact; no current association from missing serial |
+| Serial changes | Invalidate the old binding | Existing observations keep source provenance; new observations are not associated until complete proof exists |
+| Fluid changes incompatibly | Invalidate the old binding | Stop future use of observations for the incompatible binding |
+| Manufacturer/model becomes directly incompatible | Invalidate the old binding | Missing facts alone do not disprove a match |
+| A new reference conflicts with a confirmed binding | Keep the confirmed binding until direct contradiction; keep the candidate `unestablished` | Do not merge, replace, or use the conflicting candidate for current state |
+| An old opaque reference is replaced | Do not infer replacement from the reference change alone | Preserve old history; create a new candidate only from complete evidence |
+
+Future eligibility and historical attribution are separate. A
+`temporarily_unverifiable` or `invalidated` association does not feed current
+meter state and does not allow an unassociated source observation to be
+assigned to an OCEA meter. It does not delete, rewrite, or reattribute historical
+observations or existing Home Assistant statistics. Any later historical query
+continues to preserve source provenance and is not a mechanism to repair or
+change a binding.
 
 ### Unmatched and non-OCEA records
 
@@ -165,14 +217,16 @@ and must not be corrected by a user choice or heuristic.
 - For the first implementation, do not persist unmatched radio records. A
   bounded in-memory candidate may be used during an active setup flow, but
   never keep raw MQTT payloads or serials for later reconciliation.
-- Measurements from an unresolved binding remain source-attributed and
+- Measurements from an `unestablished` binding remain source-attributed and
   inaccessible as a physical meter's selected Home Assistant state.
 - If another source is explicitly configured as the reference source, its
   verified records may create source-bound physical meters only in a later,
   explicitly designed source-setup flow. The initial implementation remains
   OCEA-reference-only and does not create an inventory from radio traffic.
 - When a reference source is removed or unavailable, do not delete confirmed
-  meters or bindings just because discovery is temporarily incomplete.
+  meters or bindings just because discovery is temporarily incomplete. Move
+  a previously confirmed binding to `temporarily_unverifiable`, not
+  `invalidated`, until direct contradiction is observed.
 
 ## Alternative assessed: existing Home Assistant entities as a source
 
@@ -301,7 +355,7 @@ Use a policy per resource and quantity kind rather than a global source
 priority:
 
 1. **Validate compatibility.** Reject invalid values, unknown semantics,
-   incompatible units, and observations for unresolved bindings.
+   incompatible units, and observations for `unestablished` bindings.
 2. **Apply freshness.** For current state, use source- and kind-specific limits
    based on the documented update cadence. Instantaneous observations need a
    current timestamp; an interval consumption must cover a complete,
@@ -363,13 +417,26 @@ quantity, that source is selected if its candidate is eligible.
 | Sources use different period granularities | Keep their observations separate; do not sum, interpolate, or claim a conflict without a comparable interval |
 | A source becomes stale after previously winning | Fall back to the next eligible source; if none exists, expose unavailable rather than stale-as-current |
 | Duplicate source message/record | Deduplicate only by a stable source-scoped record ID or verified source/time identity; never deduplicate across sources on value equality alone |
-| Serial maps to multiple meters or source records | Keep the association unresolved; no automatic merge |
-| Association facts later become contradictory | Remove/retain the confirmed binding only under a separately defined lifecycle rule; never replace it from a manual choice or heuristic |
+| Serial maps to multiple meters or source records | Keep the association `unestablished`; no automatic merge |
+| Association facts later become contradictory | Invalidate the exact confirmed binding only for a direct contradiction; keep it terminal and never replace it from a manual choice or heuristic |
 
 Logs and diagnostics must identify the failure category without including
 credentials, tokens, raw payloads, resident/dwelling identifiers, or serial
 numbers. A conflict is a data-quality condition, not an exception that should
 disable unrelated meters or sources.
+
+Association diagnostics expose only sanitized lifecycle categories:
+
+| Category | Meaning |
+| --- | --- |
+| `association_unestablished` | Waiting for one or more proof gates: missing/invalid OCEA `Device.id`, missing or unverified serial, no exact unique match, incompatible fluid, or conflict. |
+| `association_temporarily_unverifiable` | A previously confirmed binding is not currently verifiable because source/discovery data is unavailable or incomplete. |
+| `association_contradictory` | Known facts directly conflict with the candidate or confirmed binding. |
+| `association_invalidated` | The exact binding is terminally invalid and excluded from future current-state selection. |
+
+Diagnostic payloads must use opaque internal IDs or boolean evidence flags
+where needed, not dwelling identifiers or serial values. They must not include
+raw MQTT payloads or OCEA responses.
 
 ## Scenarios
 
@@ -383,12 +450,12 @@ disable unrelated meters or sources.
 3. **Radio meter not in OCEA dwelling:** Do not persist the unmatched report
    or create a physical meter, entity, or statistic.
 4. **Two OCEA meters or radio records share a serial:** Both remain separate
-   and the association is ambiguous, even if model, fluid, or readings appear
+   and the association is `unestablished`, even if model, fluid, or readings appear
    similar.
 5. **No serial or unverified MQTT `id`:** Keep the record source-scoped and
-   unresolved. Do not reinterpret a driver ID as a physical serial.
+   `unestablished`. Do not reinterpret a driver ID as a physical serial.
 6. **No OCEA `Device.id`:** Keep the device record and PDS source references
-   unresolved even if `Device.numeroSerie` matches a verified radio serial.
+   `unestablished` even if `Device.numeroSerie` matches a verified radio serial.
    Never create or infer a substitute device identifier.
 7. **Two sources provide comparable values:** Apply the specific resource/kind
    policy. Preserve both measurements, select by configured trust/quality and
@@ -448,12 +515,15 @@ remains unchanged.
 
 - [x] Source identifiers and physical serials are distinguished and
   normalization is conservative.
+- [x] Association lifecycle states, transitions, absence-versus-contradiction
+  behavior, invalidation rules, provenance, persistence, and sanitized
+  diagnostics are explicit.
 - [x] OCEA `Device.id`, `Device.pdsId`, and `Device.numeroSerie` have distinct
   roles; radio matching uses only the verified device and radio serials.
 - [x] `Device.id` is mandatory for an OCEA record to be an automatic
-  association candidate; missing or invalid IDs stay unresolved and no
+  association candidate; missing or invalid IDs stay `unestablished` and no
   substitute identifier is fabricated.
-- [x] Automatic association rules and ambiguous/unmatched behavior are
+- [x] Automatic association rules and `unestablished`/unmatched behavior are
   explicit.
 - [x] No manual association or manual reconciliation is planned; only complete
   automatic evidence can establish a persistent association.

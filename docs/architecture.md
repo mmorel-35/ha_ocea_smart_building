@@ -360,7 +360,16 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   after approved normalization, compatible fluid, uniqueness in the relevant
   OCEA and MQTT scopes, no known manufacturer/model contradiction, and no
   existing binding conflict. Missing or invalid evidence leaves the match
-  unresolved; it has no manual fallback.
+  `unestablished`; it has no manual fallback.
+- A persisted association lifecycle has four states: `unestablished`,
+  `confirmed`, `temporarily_unverifiable`, and `invalidated`. Temporary source
+  absence keeps a previously confirmed binding non-selected, not invalidated;
+  direct contradictions invalidate that exact binding terminally. Invalidated
+  bindings are never revived or reassigned by heuristics or user choice.
+- Lifecycle changes preserve source provenance and existing Home Assistant
+  statistics. Historical observations retain their source attribution, while
+  observations from a temporarily unverifiable or invalidated binding cannot
+  feed the physical meter's current state.
 - A dwelling subentry owns its coordinator, entities and history cache. Removing
   one subentry must not remove another dwelling's cache or Recorder statistics.
 - PDS discovery is cached for the lifetime of the loaded entry. Reload the

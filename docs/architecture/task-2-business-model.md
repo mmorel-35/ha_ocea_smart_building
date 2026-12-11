@@ -40,8 +40,9 @@ and a canonical value used only for verified comparison.
 
 Association is exclusively an evidence-derived automatic decision and requires
 every automatic-association gate. No explicit user choice or manual
-reconciliation is provided or planned. A failed or contradictory match remains
-unresolved.
+reconciliation is provided or planned. A failed match remains unestablished,
+whereas a fact that contradicts an existing confirmed binding invalidates that
+specific binding. Temporary source unavailability does neither.
 
 Associations from source objects to domain objects are explicit. A
 `SourceReference` may remain unassociated while its target is unknown or
@@ -49,7 +50,7 @@ ambiguous; its observations remain attributed to that source object in the
 domain model. This provenance rule does not require durable storage of every
 observation; task 3 defines what survives restart. Do not merge physical
 meters based only on similar serials, fluid, location, or readings. If an
-association cannot be established confidently, leave it unresolved.
+association cannot be established confidently, leave it `unestablished`.
 Do not create an entity or statistic for an unassociated radio meter and
 do not use its measurements for an OCEA meter.
 
@@ -77,6 +78,64 @@ stable when a physical meter is replaced. Keep both as open questions; do not
 infer a relationship cardinality or replacement rule. `Device.id` is not
 required by the schema, so do not fabricate one when absent.
 
+## Association lifecycle
+
+An association is the explicit relationship between a source reference and a
+domain meter or channel. It has only four states:
+
+| State | Meaning |
+| --- | --- |
+| `unestablished` | No association has been confirmed. The candidate may be incomplete, unmatched, ambiguous, or conflicting. |
+| `confirmed` | The complete automatic-association gates have been satisfied and the binding is currently consistent with known facts. |
+| `temporarily_unverifiable` | A previously confirmed binding is retained, but current evidence is temporarily insufficient to verify it. |
+| `invalidated` | Known evidence contradicts this confirmed binding or its proof invariant. The binding is permanently excluded from future state selection. |
+
+The lifecycle is subject to these transitions:
+
+1. `unestablished` -> `confirmed` only when a complete discovery or observation
+   cycle satisfies every automatic gate, with exact uniqueness and no known
+   contradiction.
+2. `confirmed` -> `temporarily_unverifiable` when the source no longer reports
+   the equipment, the reference disappears from a temporarily incomplete
+   inventory, a required serial is absent, or a later source observation cannot
+   verify the binding. These facts are absence or unavailability, not proof of
+   physical replacement or deletion.
+3. `confirmed` -> `invalidated` only on a known, direct contradiction: serial
+   change, incompatible fluid, conflicting manufacturer/model evidence,
+   uniqueness loss, or a binding conflict that cannot coexist with the
+   association.
+4. `temporarily_unverifiable` -> `confirmed` when the original facts become
+   verifiable again and remain consistent, without silently changing the binding
+   or serial.
+5. `temporarily_unverifiable` -> `invalidated` when contradictory evidence is
+   later established.
+6. `invalidated` is terminal for that source-reference/binding pair. It is never
+   revived, heuristically re-associated, or reassigned to another meter.
+   A genuinely new source-reference/binding candidate may begin again at
+   `unestablished`, but only after all proof gates are met.
+
+Missing data must not be interpreted as contradiction:
+
+| Situation | State and behavior |
+| --- | --- |
+| A source is temporarily unavailable or temporarily stops reporting the reference | A confirmed binding becomes `temporarily_unverifiable`; retain it, block it from current-state selection, and keep history. |
+| An OCEA equipment record disappears from the selected dwelling inventory | No replacement inference; a confirmed binding becomes `temporarily_unverifiable`. |
+| A required serial becomes absent | The binding becomes `temporarily_unverifiable` while the record remains otherwise known. A previously unknown candidate remains `unestablished`. |
+| A serial value changes | Direct evidence of a different serial for the binding; invalidate the old binding. Do not infer a replacement. |
+| The fluid declared for the binding changes incompatibly | Invalidate the old binding because a directly incompatible fluid is known. |
+| Manufacturer or model becomes known and incompatible | Invalidate the binding. Unknown or missing facts do not disprove an otherwise complete match. |
+| A new source reference conflicts with an existing confirmed binding | Keep a confirmed binding only until direct contradictory evidence is known; mark the conflicting candidate `unestablished` and do not merge or replace it. If the conflict destroys the existing uniqueness or proves incompatibility, invalidate the existing binding. |
+| A source reference is replaced with a new opaque reference | Absence of the old reference is not replacement proof. Retain/temporarily withhold the old binding as applicable; establish only a new candidate when complete evidence exists. |
+
+The state is about current eligibility of an association. It does not rewrite
+the provenance or validity of observations already collected. Measurements
+remain attributed to their source reference. Historical observations keep their
+original attribution and may remain in Recorder history even after
+`invalidated`; they must not feed the current snapshot of a physical meter.
+Unassociated or invalidated observations must never be used for a physical
+OCEA meter. Existing Home Assistant entity IDs and statistic IDs are never
+deleted or reassigned by an association lifecycle change.
+
 ## Proposed objects
 
 | Object | Responsibility | Essential attributes |
@@ -86,7 +145,7 @@ required by the schema, so do not fabricate one when absent.
 | `PhysicalMeter` | Represents one real meter independently of its data sources. | `meter_id`; optional source reference to OCEA `Device.id`; optional `serial_number` from `Device.numeroSerie`; optional `manufacturer`, `model`, `resource_capabilities`; optional current `dwelling_id`; optional notes |
 | `MeasurementChannel` | Represents an independently identified register/channel on a physical meter when one meter has multiple statistical series. | `channel_id` (stable, scoped to `meter_id`); `meter_id`; optional resource and quantity kind |
 | `DataSource` | Represents one configured producer instance and how it delivers data. | `source_id`; `producer` (for example OCEA or `wmbusmeters`); `transport` (for example HTTPS or MQTT); optional non-secret display/configuration reference |
-| `SourceReference` (source binding) | Identifies a source-side object at its actual scope and optionally associates it with a domain object. | `source_reference_id`; `source_id`; opaque `external_reference_id`; `scope` (`account`, `dwelling`, `measurement_point`, `meter`, or `channel`); optional `dwelling_id`, `meter_id`, or `channel_id`; optional association status |
+| `SourceReference` (source binding) | Identifies a source-side object at its actual scope and optionally associates it with a domain object. | `source_reference_id`; `source_id`; opaque `external_reference_id`; `scope` (`account`, `dwelling`, `measurement_point`, `meter`, or `channel`); optional `dwelling_id`, `meter_id`, or `channel_id`; optional association lifecycle state |
 | `Measurement` | Represents one normalized observation with its meaning, units, time, and provenance; this is a logical model, not a persistence promise. | `measurement_id`; `source_reference_id`; `resource`; `quantity_kind`; `value`; `unit`; event time or period; optional source record ID and quality |
 | `Alert` | Represents an alert reported by a source, without defining how alerts are triggered. | `alert_id`; `source_id`; optional source alert ID, source reference, meter, or dwelling; category; severity; state; source timestamps |
 | `AlertEvent` | Records a known change in an alert's lifecycle. | `alert_event_id`; `alert_id`; event type/state; timestamp; optional source event ID |
@@ -108,10 +167,11 @@ required by the schema, so do not fabricate one when absent.
   comparison text. Normalization rules are not applied to external references,
   PDS IDs, MQTT topics, `meter`, `name`, or other opaque identifiers.
 - A source reference may be associated with a `Dwelling`, `PhysicalMeter`, or
-  `MeasurementChannel` only when the mapping is justified. Association status
-  (`unresolved`, `ambiguous`, or `confirmed`) applies when such a mapping is
-  being established; account- or dwelling-scoped observations need no
-  physical-meter association.
+  `MeasurementChannel` only when the mapping is justified. Association state
+  is one of `unestablished`, `confirmed`, `temporarily_unverifiable`, or
+  `invalidated`; detailed reasons are diagnostic metadata, not additional
+  states. Account- or dwelling-scoped observations need no physical-meter
+  association.
 - A PDS is an OCEA measurement-point reference, not proof of a physical meter
   or a register. It can be linked to a meter or channel only when evidence
   supports that relationship.
@@ -125,7 +185,7 @@ required by the schema, so do not fabricate one when absent.
   An OCEA `Device.id` is mandatory for that device record to be an automatic
   association candidate in the target model. This is a model requirement even
   though the current API schema does not guarantee it. A record with a missing
-  or invalid `Device.id` remains source-attributed and unresolved; the adapter
+  or invalid `Device.id` remains source-attributed and `unestablished`; the adapter
   must not derive a replacement from `Device.pdsId` or `Device.numeroSerie`.
 - Every `Measurement` belongs to a source reference, which preserves
   provenance even when the source reports an account or dwelling aggregate.
@@ -186,7 +246,7 @@ classDiagram
     +source_id
     +external_reference_id
     +scope
-    +association_status?
+    +association_state?
     +dwelling_id?
     +meter_id?
     +channel_id?
@@ -361,8 +421,9 @@ choose a winning source or deduplicate them.
    `PhysicalMeter` or channel. Both contribute measurements and alerts without either
    source becoming globally authoritative.
 3. **Ambiguous or impossible match:** keep each source reference and its
-   measurements. Mark the association `ambiguous` or `unresolved`; do not
-   merge meters or discard source-level data.
+   measurements. Mark the association `unestablished`, with ambiguity or
+   missing/conflicting proof as diagnostic reasons; do not merge meters or
+   discard source-level data.
 4. **Partial source information:** missing serial, manufacturer, or optional
    timestamps remain absent. A value with unknown unit or measurement meaning
    remains source-specific and unnormalized until validated; do not fabricate
