@@ -100,6 +100,11 @@ required by the schema, so do not fabricate one when absent.
   to the device, not the PDS. Compare a radio serial only with this device
   serial when both source fields are verified; never use the PDS ID as a serial
   or radio identifier.
+  An OCEA `Device.id` is mandatory for that device record to be an automatic
+  association candidate in the target model. This is a model requirement even
+  though the current API schema does not guarantee it. A record with a missing
+  or invalid `Device.id` remains source-attributed and unresolved; the adapter
+  must not derive a replacement from `Device.pdsId` or `Device.numeroSerie`.
 - Every `Measurement` belongs to a source reference, which preserves
   provenance even when the source reports an account or dwelling aggregate.
   The reference's scope and optional domain association identify what the
@@ -384,10 +389,13 @@ Recorder history and private progress; it is not part of this model change.
 2. **Serial matching:** preserve the source value; comparison may apply Unicode
    NFC and trim outer whitespace, but must preserve case, punctuation, and
    leading zeroes unless that source documents other equivalences. Automatic
-   matching requires a verified serial field, a unique exact match, and no
-   conflicting manufacturer/model evidence. **Evidence gate:** the deployed
-   `wmbusmeters` driver and its serial-field semantics are not in this repo,
-   so automatic OCEA/MQTT matching stays disabled until verified.
+   matching requires a present and valid OCEA `Device.id`, verified OCEA and
+   `wmbusmeters` physical serial fields, a unique exact match, no conflicting
+   manufacturer/model evidence, and no incompatible existing association.
+   **Evidence gate:** the deployed `wmbusmeters` driver and its serial-field
+   semantics are not in this repo, so automatic OCEA/MQTT matching stays
+   disabled until verified. The current OpenAPI omission of `Device.id` is
+   likewise handled as incomplete target data, not as an inferred identifier.
 3. **Source instances:** one OCEA source instance belongs to the account
    config entry and serves all dwelling subentries. One MQTT source instance
    represents one configured producer deployment/topic namespace; separate

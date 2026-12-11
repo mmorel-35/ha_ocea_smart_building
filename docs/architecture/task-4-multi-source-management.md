@@ -46,6 +46,13 @@ not require `Device.id`, so an absent ID cannot be inferred from the PDS ID or
 serial. The API documentation also leaves open both PDS/device cardinality and
 whether `Device.id` remains stable when a meter is replaced.
 
+This is a limitation of the current OpenAPI schema and API contract. It does
+not relax the target model: `Device.id` is mandatory for an OCEA device record
+to be a candidate for automatic association with `wmbusmeters`. The OCEA adapter
+must verify this condition and treat a device record without a present, valid
+`Device.id` as incomplete and unresolved. It must not fabricate an identifier
+from `Device.pdsId`, `Device.numeroSerie`, or the PDS ID.
+
 Keep both the raw source value and a canonical comparison value. The
 conservative canonicalization proposal is:
 
@@ -97,23 +104,31 @@ rules below.
 For the OCEA-plus-MQTT scenario, automatically associate one MQTT source
 binding with one OCEA device record only when all of the following hold:
 
-1. The returned OCEA `Device` record has a `Device.id` external reference, and
-   both it and the MQTT source provide a validated, non-empty serial field
-   whose semantics are documented as a physical serial number. On the OCEA
-   side, the serial field is `Device.numeroSerie`; `Device.id` is retained as
-   the external reference, not used as the serial.
-2. The canonical serial values match exactly under the approved normalization
+1. The returned OCEA `Device` record has a present and valid `Device.id`
+   external reference.
+2. The OCEA device and MQTT source both provide a validated, non-empty physical
+   serial. On the OCEA side, the serial field is `Device.numeroSerie`; it is
+   distinct from `Device.id`, which is retained as the external reference and
+   never used as the serial.
+3. The MQTT serial field is verified as a physical serial field by the deployed
+   driver contract, not inferred from a radio ID, topic, or display name.
+4. The canonical serial values match exactly under the approved normalization
    rules.
-3. The match is unique among the available OCEA device records for the
+5. The match is unique among the available OCEA device records for the
    configured dwelling and among the source records in that MQTT producer
    scope.
-4. If both sources provide a manufacturer, their canonical manufacturer
+6. If both sources provide a manufacturer, their canonical manufacturer
    values agree. If either is missing, automatic matching additionally requires
    a documented guarantee that the serial namespace is unambiguous without
    manufacturer context. A known manufacturer or model contradiction blocks
    automatic association.
-5. No existing binding, manual association, or registry invariant conflicts
+7. No existing binding, manual association, or registry invariant conflicts
    with the proposed link.
+
+If `Device.id` is absent or invalid, no automatic association is possible even
+when `Device.numeroSerie` and a verified MQTT serial match exactly. An exact
+serial match on other eligible records cannot compensate for an incomplete
+OCEA record.
 
 An exact serial match that is duplicated, missing on either side, or
 contradicted by known manufacturer/model facts remains a candidate or
@@ -357,15 +372,18 @@ disable unrelated meters or sources.
    similar.
 5. **No serial or unverified MQTT `id`:** Keep the record source-scoped and
    unresolved. Do not reinterpret a driver ID as a physical serial.
-6. **Two sources provide comparable values:** Apply the specific resource/kind
+6. **No OCEA `Device.id`:** Keep the device record and PDS source references
+   unresolved even if `Device.numeroSerie` matches a verified radio serial.
+   Never create or infer a substitute device identifier.
+7. **Two sources provide comparable values:** Apply the specific resource/kind
    policy. Preserve both measurements, select by configured trust/quality and
    recency, or report a conflict if no rule yields one winner.
-7. **Sources report different time resolutions:** Keep the series distinct
+8. **Sources report different time resolutions:** Keep the series distinct
    until an explicit aggregation/resampling policy is designed and tested.
-8. **OCEA is absent:** The initial design does not enable MQTT as a
+9. **OCEA is absent:** The initial design does not enable MQTT as a
    replacement reference source. A later source-setup design must explicitly
    define inventory scope and authorization before allowing that behavior.
-9. **One source fails while another works:** Continue with the healthy source
+10. **One source fails while another works:** Continue with the healthy source
    only when it has a fresh, compatible value; otherwise report unavailable.
 
 ## Decisions and evidence gates
@@ -375,7 +393,10 @@ disable unrelated meters or sources.
    each selected dwelling as authoritative. Keep `local_id` and the opaque
    string PDS ID as separate source identifiers. Retain returned `Device.id`
    as the OCEA device source reference when present, `Device.pdsId` as the PDS
-   reference, and `Device.numeroSerie` as the optional device serial.
+   reference, and `Device.numeroSerie` as the optional device serial. For the
+   target association model, `Device.id` is mandatory on a candidate OCEA
+   device record; the adapter must mark missing or invalid IDs explicitly as
+   incomplete rather than manufacturing a substitute.
 2. Treat `wmbusmeters` as enrichment-only when OCEA supplies the inventory.
    Do not create entities, statistics, or an alternate inventory from unmatched
    radio reports. Keep unmatched candidates in memory only for an active flow;
@@ -412,6 +433,9 @@ remains unchanged.
   normalization is conservative.
 - [x] OCEA `Device.id`, `Device.pdsId`, and `Device.numeroSerie` have distinct
   roles; radio matching uses only the verified device and radio serials.
+- [x] `Device.id` is mandatory for an OCEA record to be an automatic
+  association candidate; missing or invalid IDs stay unresolved and no
+  substitute identifier is fabricated.
 - [x] Automatic association rules and ambiguous/unmatched behavior are
   explicit.
 - [x] OCEA-reference and independent-reference scenarios are covered.
