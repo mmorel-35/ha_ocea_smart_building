@@ -98,8 +98,8 @@ while permitting safe deduplication:
 
 | Object | Responsibility | Important fields |
 | --- | --- | --- |
-| `Alert` | One canonical business incident, possibly supported by one or more source observations. | `alert_id`; optional `meter_id`, `source_reference_id`, `dwelling_id`; normalized `category`; optional `severity`; lifecycle `status`; `first_seen_at`; optional `occurred_at`, `resolved_at`; acknowledgement metadata; safe description/details |
-| `AlertObservation` | One source's report or snapshot about an alert. | `observation_id`; `alert_id`; `source_id`; optional source alert/event ID; source scope; source category/level/status; optional source acknowledgement status; source start/end times; `first_seen_at`, `last_seen_at`; sanitized source facts |
+| `Alert` | One canonical business incident, possibly supported by one or more source observations. | `alert_id`; optional `meter_id`, `dwelling_id`; normalized `category`; optional `severity`; lifecycle `status`; `first_seen_at`; optional `occurred_at`, `resolved_at`; acknowledgement metadata; safe description/details |
+| `AlertObservation` | One source's report or snapshot about an alert. | `observation_id`; `alert_id`; `source_id`; optional `source_alert_id`, `source_event_id`, and `source_reference_id`; `source_scope`; optional `meter_id`, `dwelling_id`; source category/level/status; optional source acknowledgement status; source start/end times; `first_seen_at`, `last_seen_at`; sanitized source facts |
 | `AlertEvent` | One meaningful lifecycle change to the canonical alert. | `alert_event_id`; `alert_id`; event type; `occurred_at`; `observed_at`; optional originating observation or local actor type |
 
 `AlertObservation` is a refinement of the earlier `Alert.source_id` field:
@@ -156,8 +156,25 @@ descriptions, logs, or diagnostics.
 
 ```mermaid
 classDiagram
+  class DataSource {
+    +source_id
+  }
+  class SourceReference {
+    +source_reference_id
+    +source_id
+    +external_reference_id
+    +scope
+  }
+  class PhysicalMeter {
+    +meter_id
+  }
+  class Dwelling {
+    +dwelling_id
+  }
   class Alert {
     +alert_id
+    +meter_id?
+    +dwelling_id?
     +category
     +severity?
     +status
@@ -168,8 +185,14 @@ classDiagram
   }
   class AlertObservation {
     +observation_id
+    +alert_id
     +source_id
     +source_alert_id?
+    +source_event_id?
+    +source_scope
+    +source_reference_id?
+    +meter_id?
+    +dwelling_id?
     +source_category?
     +source_level?
     +source_status?
@@ -181,13 +204,21 @@ classDiagram
   }
   class AlertEvent {
     +alert_event_id
+    +alert_id
     +event_type
     +occurred_at
     +observed_at
+    +originating_observation_id?
   }
 
+  DataSource "1" -- "0..*" SourceReference : identifies source objects
+  DataSource "1" -- "0..*" AlertObservation : reports
+  SourceReference "0..1" -- "0..*" AlertObservation : may identify
+  PhysicalMeter "0..1" -- "0..*" AlertObservation : may concern
+  Dwelling "0..1" -- "0..*" AlertObservation : may concern
   Alert "1" -- "1..*" AlertObservation : supported by
   Alert "1" -- "0..*" AlertEvent : lifecycle
+  AlertObservation "0..1" -- "0..*" AlertEvent : may originate
 ```
 
 ### Category and severity mapping
