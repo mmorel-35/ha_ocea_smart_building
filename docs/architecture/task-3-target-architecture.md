@@ -35,28 +35,36 @@ C4Component
   Container_Boundary(integration, "OCEA Smart Building custom integration") {
     Component(configFlow, "Config flow", "Home Assistant", "Validates credentials and manages account and dwelling configuration")
     Component(runtime, "Entry runtime", "Home Assistant", "Owns source adapters, coordinators, history workers, and unload cleanup")
-    Component(domainCore, "Domain core", "Internal Python package", "Defines meters, source references, measurement channels, measurements, alerts, and source-neutral rules")
+    Component(domainCore, "Domain core", "Internal Python package", "Defines meters, source references, measurements, Alert, AlertObservation, AlertEvent, and source-neutral rules")
     Component(application, "Application services", "Python", "Coordinates discovery, association, ingestion, selection, and scoped measurement snapshots")
-    Component(sourcePorts, "Source ports", "Python protocols", "Expose pull-source and observation-ingestion contracts")
+    Component(sourcePorts, "Application ports", "Python protocols", "Expose pull-source, direct observation-ingestion, and query contracts")
     Component(oceaAdapter, "OCEA adapter", "Existing OCEA client and typed models", "Fetches OCEA data and maps validated responses to source observations")
+    Component(mqttAdapter, "wmbusmeters adapter", "Home Assistant MQTT API", "Subscribes to verified producer topics and normalizes decoded observations")
     Component(registryPort, "Identity registry port", "Python protocol", "Loads and saves stable meter, channel, and source-reference identities")
     Component(storeAdapter, "Private persistence", "Home Assistant Store", "Persists identity/association mappings and minimal alert recovery state without credentials or raw payloads")
-    Component(coordinator, "HA coordinator", "DataUpdateCoordinator", "Publishes current meter and dwelling snapshots to entity platforms")
+    Component(coordinator, "HA coordinator", "DataUpdateCoordinator", "Publishes current meter, dwelling, and validated alert snapshots to entity platforms")
     Component(history, "History adapter", "Recorder external statistics", "Backfills dated meter and dwelling measurements into compatible statistics")
-    Component(entities, "Entity platforms", "Home Assistant entities", "Expose selected meter/dwelling measurements and alert state with stable entity identities")
+    Component(entities, "Entity platforms", "Home Assistant entities", "Project selected meter/dwelling state and validated alert lifecycle with stable identities")
   }
 
-  System_Ext(homeAssistant, "Home Assistant Core", "Config entries, lifecycle, entity registry, Recorder, and runtime")
+  System_Ext(homeAssistant, "Home Assistant Core", "Config entries, lifecycle, entity registry, Recorder, runtime, and native MQTT API")
   System_Ext(b2c, "Azure AD B2C", "Authenticates OCEA resident accounts")
   System_Ext(oceaApi, "OCEA resident API", "Provides dwelling aggregates, PDS readings, and history")
+  System_Ext(wmbusmeters, "wmbusmeters", "Decodes and publishes radio-meter messages")
+  System_Ext(mqttBroker, "MQTT broker", "Transports producer messages")
 
   Rel(configFlow, runtime, "Creates and reconfigures")
   Rel(runtime, homeAssistant, "Uses config-entry lifecycle and HTTP session")
   Rel(runtime, oceaAdapter, "Creates and owns")
-  Rel(application, sourcePorts, "Invokes pull and ingestion contracts")
+  Rel(runtime, mqttAdapter, "Creates and owns when configured")
+  Rel(application, sourcePorts, "Uses pull-source contract")
   Rel(oceaAdapter, sourcePorts, "Implements pull-source contracts")
+  Rel(mqttAdapter, sourcePorts, "Calls application-owned ingestion contract")
   Rel(oceaAdapter, b2c, "Authenticates through", "HTTPS")
   Rel(oceaAdapter, oceaApi, "Fetches validated source data", "HTTPS/JSON")
+  Rel(wmbusmeters, mqttBroker, "Publishes decoded messages")
+  Rel(mqttBroker, homeAssistant, "Delivers messages to native MQTT integration")
+  Rel(mqttAdapter, homeAssistant, "Subscribes through native MQTT API")
   Rel(application, domainCore, "Applies source-neutral rules")
   Rel(application, registryPort, "Loads and saves identity associations")
   Rel(storeAdapter, registryPort, "Implements")
@@ -78,14 +86,23 @@ until the domain model is ready for implementation. Keep OCEA authentication,
 Home Assistant lifecycle, coordinators, entity projection, MQTT subscriptions,
 and Recorder calls in their adapters.
 
+OCEA is the reference source for the configured dwelling boundary and its PDS
+inventory. `wmbusmeters` is an optional enrichment source for decoded radio
+observations; it does not create or own OCEA dwelling inventory. Other sources
+may be added through source adapters and scoped `DataSource` /
+`SourceReference` objects. Any future independent reference source needs an
+explicitly configured inventory scope and authorization; an enrichment source
+cannot create physical meters from unmatched records. The domain must not
+contain OCEA-, MQTT-, or `wmbusmeters`-specific identifiers or payload fields.
+
 ## Layers and responsibilities
 
 | Layer | Owns | Must not own |
 | --- | --- | --- |
 | Domain core | Task 2 entities, source scopes, measurement channels, value validation, measurement semantics, and explicit association state | Home Assistant imports, HTTP, config entries, MQTT topics, Recorder, credentials, or source payloads |
 | Application services | Orchestrating discovery/ingestion, resolving source references to domain scopes, requesting identity persistence, selecting observations, and producing meter/dwelling snapshots | Network calls, Home Assistant lifecycle, OCEA field names, MQTT JSON parsing, or entity state |
-| Source adapters | OCEA authentication/API calls and response mapping; any later source adapter chosen for `wmbusmeters` | Assigning an uncertain physical identity or deciding a global source priority |
-| Persistence adapter | Stable meter/channel identity mappings; the complete persisted lifecycle of associations already confirmed: `confirmed`, `temporarily_unverifiable`, and `invalidated`, including terminal invalidation after restart; and the minimal technical alert state needed for idempotent deduplication and recovery after restart | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, permanent `AlertEvent` ledgers, raw alert payloads, or persistent candidates for references that have never been confirmed |
+| Source adapters | OCEA authentication/API calls and response mapping; future `wmbusmeters` MQTT subscription and payload normalization; validation of source contracts before mapping measurements or alerts | Assigning an uncertain physical identity or deciding a global source priority |
+| Persistence adapter | Stable meter/channel identities and source references; the complete persisted lifecycle of confirmed bindings (`confirmed`, `temporarily_unverifiable`, `invalidated`); and the minimal technical alert state needed for idempotent recovery | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, permanent `AlertObservation` / `AlertEvent` ledgers, raw alert payloads, or persistent unconfirmed radio candidates |
 | Home Assistant runtime | Config flow, entry/subentry lifecycle, async scheduling, `DataUpdateCoordinator`, platforms, diagnostics, and unload cleanup | Source-neutral business rules or implicit meter merges |
 | History/Recorder adapter | Historical OCEA backfill/corrections, dwelling aggregates, Recorder API calls, and compatible statistic series | Defining physical meter/channel identity or combining incompatible measurement series |
 
@@ -164,6 +181,12 @@ and Recorder calls in their adapters.
   `temporarily_unverifiable`, and `invalidated` observations stay attributed to
   their source scope and cannot enter a physical-meter snapshot. A confirmed
   association later in time never reattributes earlier observations.
+- For the initial OCEA-reference design, unmatched `wmbusmeters` records,
+  unestablished radio references, and their candidate association facts are
+  transient only; they are not saved as durable records or exposed as dwelling
+  devices. A source reference may be persisted for OCEA provenance or for an
+  already-confirmed binding when required by the identity contract, never as a
+  way to retain an unconfirmed radio candidate.
 - The source adapter maps known source semantics; the domain validates the
   normalized meaning, units, and time shape. Unknown or invalid source fields
   are rejected or retained as source-side facts, never guessed into domain
@@ -185,13 +208,26 @@ and Recorder calls in their adapters.
   values are runtime snapshots rebuilt from their sources after reload; the
   domain does not need a durable measurement database.
 - Entity platforms map snapshots to Home Assistant states and device
-  information. Existing entity unique IDs remain unchanged during the first
-  migration step.
+  information. Existing entity unique IDs and device identities remain
+  unchanged during the first migration step. The estimate sensor and
+  estimate-derived binary leak sensor keep their existing meanings and
+  behavior; neither is repurposed as an API alert or used as an alert fallback.
 - The history adapter supports both PDS-scoped meter history and dwelling
   aggregates. Current PDS statistic IDs hash `local_id` and PDS ID without
   fluid; dwelling aggregate IDs remain dwelling- and fluid-scoped. The target
   domain may later use `meter_id` and, where needed, `channel_id`, but that
   requires a tested mapping from current Recorder IDs and private progress.
+- Current statistic identity and calculation are compatibility contracts, not
+  design choices to revise here: preserve the existing PDS and dwelling
+  statistic IDs, units, period values, running sums, corrections, occupation
+  bounds, and private progress keys. A future mapping to `meter_id` or
+  `channel_id` requires a separately designed and tested Recorder migration.
+- Once the OCEA alert contract is validated, project active alert state through
+  distinct stable entities and lifecycle occurrences through stable event
+  entities scoped to a dwelling or meter, not one entity per alert. Preserve
+  the current estimate entities and Recorder series. Recorder is user-facing
+  history, not a guaranteed permanent alert ledger; notifications are not
+  enabled by this architecture and dismissal is not acknowledgement.
 - Diagnostics may report adapter availability and sanitized lifecycle status;
   they must not expose credentials, tokens, resident/dwelling identifiers, or
   raw payloads.
@@ -205,22 +241,54 @@ objects from task 2 and keep transport-specific shapes inside adapters.
 | --- | --- | --- |
 | `PullSource.discover()` | Application → OCEA adapter | Returns source references at their actual scopes and verified domain facts |
 | `PullSource.fetch_observations(reference, window)` | Application → OCEA adapter | Returns normalized observations with source provenance and explicit quantity/time semantics |
-| `ObservationIngestor.ingest(source_reference, observations)` | A selected push-source adapter → application | Resolves source scope, applies domain validation, persists identity changes, and emits an updated snapshot |
+| `ObservationIngestor.ingest(source_id, observations)` | A selected push-source adapter → application | Validates each observation's source scope and optional reference, persists justified identity changes, applies association and alert lifecycle rules, and emits an updated snapshot |
 | `IdentityRegistry.load()` / `save(snapshot)` | Application → persistence adapter | Loads/saves one private snapshot containing stable meter/channel identities, source references/associations, and the minimal validated technical alert-recovery state |
 | `MeterQuery.snapshot(scope)` | HA coordinator → application | Returns a read-only, source-neutral current snapshot suitable for HA projection |
 | `HistoricalMeasurementQuery.fetch(source_reference, window)` | History worker → application/source port | Retrieves normalized dated measurements for the reference's actual scope (meter/PDS, dwelling, or a supported account) for backfill/correction; it does not rely on the current snapshot |
 | `MeasurementSelectionPolicy.select(candidates, resource, quantity_kind)` | Application service → policy | Selects only semantically compatible observations; concrete policy is specified in task 4 |
 
-A normalized source observation must include a source reference, resource,
+A normalized measurement observation must include a source reference, resource,
 quantity kind, value, explicit unit, and either a measurement time or a period.
-Optional source record IDs and quality facts may be included. It must not
-contain a raw MQTT payload, OCEA response, or HA entity object.
+Optional source record IDs and quality facts may be included. An alert report
+is normalized separately as an `AlertObservation` with its owning `source_id`,
+actual source scope, optional source reference and business context. Neither
+contract contains a raw MQTT payload, OCEA response, or HA entity object.
 
 `PullSource` is needed for OCEA's request/response data. The selected future
 `wmbusmeters` path is a direct subscription through Home Assistant's native
 MQTT API; do not build a parallel HA-entity-source adapter. Task 8 must still
 verify the deployed topic and payload contract before implementation. Registry
 lookup alone is not a measurement source. No generic event bus is introduced.
+
+### Measurement validation and selection
+
+Source adapters keep wire fields and source-specific identifiers at their
+boundary. They normalize a measurement only when its resource, quantity kind,
+unit, and time semantics are supported by evidence; the domain validates that
+normalized shape, and the application evaluates it for the requested scope.
+Current-state selection is per `(meter_id, resource, quantity_kind)` and, for
+period consumption, per comparable interval. It admits only valid,
+fresh observations with compatible known units and a `confirmed` association.
+The configured per-kind source reliability, verified quality, and recency
+resolve candidates only when the values and periods are comparable. An
+unresolved equal-rank conflict yields no selected value and retains both
+provenances.
+
+An index is not period consumption; an instantaneous rate or power value is
+not a total. This architecture introduces no aggregation, interpolation,
+derived delta, or implicit zero. A missing, invalid, stale, unavailable, or
+incompatible observation cannot clear a valid value from another eligible
+source, and the absence of an eligible value is unknown/unavailable, never
+zero. The detailed compatibility, freshness, source-rank, quality, and
+conflict policy remains in [task 4](task-4-multi-source-management.md); the
+resource, unit, quantity, and time vocabulary remains in
+[task 5](task-5-fluids-measurements.md).
+
+Historical retrieval is a separate query path: OCEA dwelling aggregates and
+PDS history remain attributable to their actual OCEA source scopes and may be
+imported without any confirmed physical-meter association. Association changes
+affect only future current-state eligibility; they never reattribute past
+observations or rewrite Recorder history.
 
 The Recorder adapter consumes normalized dated measurements and creates
 Home Assistant metadata/records. Its statistic ID formatter must distinguish
@@ -231,17 +299,62 @@ ID; dwelling aggregates remain dwelling/fluid-scoped. The precise mapping
 from those current IDs and private history progress to any future domain
 identity is a migration contract, not part of a source adapter.
 
+### Alert normalization and lifecycle
+
+`Alert` is the canonical, source-independent business incident. It owns
+normalized category, optional severity and meter/dwelling context, canonical
+status, occurrence/lifecycle times, and local acknowledgement state; it has no
+source identifier or source-specific reference. `AlertObservation` is one
+source's report about that incident and owns `source_id`, optional
+`source_alert_id` / `source_event_id`, source scope, optional
+`source_reference_id`, source status/category/level/acknowledgement, and
+validated source times. Several observations may support one `Alert`.
+`AlertEvent` records a meaningful change in the canonical lifecycle and may
+refer to the observation that caused it; it is not a poll record.
+
+The source adapter is responsible for validating and normalizing externally
+reported fields while preserving source values and scope. The application
+validates reference ownership and context: each observation belongs to exactly
+one `DataSource` through `source_id`; if it has a `SourceReference`, that
+reference must belong to the same source, and any meter/dwelling context must
+agree with it. Contradictions are excluded from normalized alert state, not
+repaired by reassociation. A missing source reference is valid when the source
+does not identify a separate business object.
+
+Correlate reports conservatively: use verified source-scoped alert/event
+identities where available, or a documented source-local fingerprint only
+when its fields and semantics are stable. Cross-source correlation additionally
+requires a confirmed shared meter and compatible category/occurrence intervals.
+Otherwise retain separate alerts and observations. A repeated unchanged poll
+does not create another lifecycle event; a recurrence after resolution is a
+new alert. Keep canonical status (`new`, `active`, `resolved`, `archived`)
+separate from local acknowledgement and source-reported acknowledgement.
+Absence from a failed, partial, or semantically unverified snapshot does not
+resolve an alert.
+
+No OCEA alert mapping or local alert rule is enabled by this target alone.
+Once its contract is validated, OCEA is authoritative for OCEA-reported alert
+incidents; `fuiteEstimee` remains a separate OCEA estimate and is never an
+alert fallback. A future MQTT adapter may normalize only explicit,
+driver-verified alarm fields; measurements do not imply alerts and no local
+threshold rule is introduced here. The detailed lifecycle, correlation,
+deduplication, and exposure rules are in
+[task 6](task-6-alerts-events.md); no remote acknowledgement, closure, or
+deletion is introduced.
+
 ## Persistence and restart guarantees
 
 - Persist stable domain identities (`meter_id`, `dwelling_id`, and any required
   `channel_id`) and the lifecycle of explicit associations in the private
-  identity registry. Source references may be persisted independently to preserve
-  scope and provenance for observations, including when they remain
-  `unestablished`. Do not persist a candidate association or candidate proof for
-  a reference that has never been confirmed. For bindings that have been
-  confirmed, persist `confirmed`, `temporarily_unverifiable`, and `invalidated`
-  states; an invalidated binding remains invalidated after restart and is not
-  recreated or reactivated silently.
+  identity registry. OCEA source references may be persisted independently
+  when needed to preserve scope and provenance, including when they remain
+  `unestablished`; the initial design does not persist unmatched
+  `wmbusmeters` references or candidates. Do not persist a candidate
+  association or candidate proof for any reference that has never been
+  confirmed. For bindings that have been confirmed, persist `confirmed`,
+  `temporarily_unverifiable`, and `invalidated` states; an invalidated binding
+  remains invalidated after restart and is not recreated or reactivated
+  silently.
 - For each persisted confirmed, temporary, or invalidated binding, retain the
   source reference IDs and scopes, the target `meter_id`/`channel_id`, lifecycle
   state, evidence state, last verification time, and a sanitized reason category
@@ -340,6 +453,12 @@ Home Assistant storage, or the future MQTT subscription.
 6. The coordinator publishes that snapshot; entity platforms expose the
    selected state. Existing polling and error behavior remain intact.
 
+OCEA remains authoritative for the configured dwelling/PDS inventory. An
+OCEA `local_id`, PDS ID, `Device.id`, and `Device.pdsId` are source references
+with different scopes and meanings; none is silently promoted to a physical
+meter ID. The API's current statistic identities continue to use the OCEA
+dwelling/PDS or dwelling/fluid basis, not the domain meter identity.
+
 ### Historical measurements by source scope
 
 `HistoricalMeasurementQuery.fetch(source_reference, window)` dispatches using
@@ -376,14 +495,18 @@ references and normalized observations, and release subscriptions on entry
 unload. Do not also ingest the producer's MQTT Discovery entities. This
 transport choice is settled; the deployment-specific topic, payload schema,
 unit/serial meanings, cadence, and availability remain evidence gates for
-task 8.
+task 8. Keep the decoded JSON `id` distinct from `meter` (driver name), `name`
+(configured name), MQTT topic segments, and `$METER_ID`; `id` is a physical
+serial only when the deployed driver contract proves that meaning. Until then,
+no OCEA/radio association is confirmed and radio-only devices stay unexposed.
 
 ### Alert and Recorder flows
 
-- A source adapter maps only verified alert facts to `Alert` or `AlertEvent`.
-  The application updates the domain snapshot; Home Assistant entity/event
-  exposure follows the alert design in task 6. The current `fuiteEstimee`
-  behavior remains an estimate and is not promoted to an alert.
+- A source adapter maps verified report facts to `AlertObservation`; the
+ application validates context, performs only justified correlation, updates
+ the canonical `Alert`, and emits `AlertEvent` only for meaningful lifecycle
+ changes. The current `fuiteEstimee` behavior remains an estimate and is not
+ promoted to an alert.
 - The history worker requests dated measurements for a source reference and
  period through `HistoricalMeasurementQuery`, which invokes the appropriate
  pull-source contract for its scope. It asks the Recorder adapter to publish
@@ -392,6 +515,12 @@ task 8.
  dwelling/PDS series. Existing external statistic IDs are preserved unless a
  separately defined migration explicitly maps them; the core never calls
  Recorder directly.
+
+The private identity snapshot stores only the validated source identity/status
+needed for idempotence and restart recovery. It is not a durable collection of
+`AlertObservation` or `AlertEvent` records. Home Assistant Recorder stores
+user-facing entity and event history under its normal retention policy; no
+permanent alert ledger is added.
 
 ## Migration from the current architecture
 
@@ -455,6 +584,19 @@ than pre-empted here.
 6. Do not implement alert polling or local rules until task 6's read-only,
    source-mapped alert contract and compatibility decisions are satisfied.
 
+### External validation gates
+
+These gates condition source adapters and mappings; they do not weaken the
+source-neutral business rules above.
+
+| Area | Established | Not established | Required before behavior is fixed |
+| --- | --- | --- | --- |
+| OCEA device records | The PDS lookup uses `Device.pdsId`; `Device.numeroSerie` is the optional physical serial field. The current [API reference](../api/openapi.yaml) requires a nonempty string PDS ID. | `Device.id` is optional in the documented schema, the direct dwelling-device response is unobserved, and PDS/device cardinality and `Device.id` stability are unknown. | Validate authorized responses and identifiers. Until a present, valid `Device.id` exists, that device cannot be an automatic-association candidate; never synthesize one from PDS or serial values. |
+| `wmbusmeters` MQTT | The producer publishes decoded JSON; its `meter` and `name` fields are respectively driver and configured display names in the described producer model. | Deployed topic, payload schema, per-driver `id` semantics, units, timestamps, quality, cadence, availability, and offline behavior are unverified. | Inspect the deployed configuration and non-sensitive representative payloads; verify the exact serial field and measurement semantics before subscribing or matching. |
+| Serial comparison | Physical serial is the only selected cross-source match key; `Device.id`, `Device.pdsId`, PDS, topic, driver, configured name, and transport IDs are not substitutes. | Manufacturer/source-specific case or formatting equivalence is not generally established. | Preserve source text; use only the approved conservative canonicalization. Add source-specific equivalence only with documented contract evidence and collision tests. |
+| OCEA measurements | Current supported OCEA mappings are cold water, warm water, and CETC thermal energy, with known integration units and period-history behavior. | Other fluids/units, exact server aggregation boundaries, and overlap between dwelling and PDS totals remain unverified. | Add mappings or transforms only after validating representative responses. Do not add dwelling and PDS series, interpolate, or derive consumption implicitly. |
+| OCEA alerts | Four read endpoints are discovered in the [API inventory](../api/inventory/endpoints.yaml): dwelling current/completed alerts and account-level threshold current/history. | No representative response payloads, complete field types, stable source alert IDs, role permissions, snapshot completeness, or wire date/unit semantics are confirmed; see [API data-format gaps](../api/data-formats.md). | Obtain authorized, minimized responses and verify scope, identity/fingerprint, status, timestamps, units, and complete-snapshot semantics before polling, correlation, or resolution behavior. |
+
 ## Task 3 acceptance checklist
 
 - [x] Target layers and component responsibilities are documented.
@@ -462,6 +604,12 @@ than pre-empted here.
 - [x] Proposed ports and normalized observation contracts are described.
 - [x] OCEA, scoped measurements, association, selection, future ingestion,
   alert, and Recorder flows are covered.
+- [x] OCEA inventory ownership, wmbusmeters enrichment, and source-qualified
+  identifiers remain separate from physical domain identity.
+- [x] Alert, observation, and lifecycle-event responsibilities, integrity,
+  correlation, acknowledgement, and persistence boundaries are explicit.
+- [x] Measurement compatibility, selection, unknown/unavailable behavior, and
+  non-retroactive history attribution are explicit without adding calculations.
 - [x] The private identity snapshot contract explicitly includes only the
   minimal technical alert-recovery state, with Recorder retaining visible
   user history.
@@ -470,3 +618,5 @@ than pre-empted here.
 - [x] Patterns are selected or rejected with reasons.
 - [x] Migration stages preserve existing behavior and identify external
   evidence gates.
+- [x] External API and deployed-source uncertainties are separated from
+  validated architecture decisions.
