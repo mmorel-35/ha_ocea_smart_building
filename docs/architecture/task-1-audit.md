@@ -110,16 +110,15 @@ statistic IDs also depend on `fluid_key`; both are compatibility boundaries.
 PR #35 changes water keys from `cold_water`/`hot_water` to `water`/`warm_water`.
 If merged, this changes generated statistic IDs for existing water series. The
 PR updates code and tests but does not add a Recorder statistic-ID migration.
-The project owner's intended target is for each meter-level external statistic
-ID to depend on the meter identifier alone, without the dwelling `local_id` or
-fluid key. Fluid still determines measurement metadata such as units, and
-dwelling aggregate statistics remain separate per fluid. Reaching this target
-requires an explicit migration plan for existing Recorder IDs and the private
-history progress keyed by statistic ID; otherwise old series remain separate
-and cached progress may no longer match. The exact stable meter identifier
-(current OCEA PDS ID or a future source-independent domain ID) must be settled
-before implementation. Legacy consumption-sensor Recorder history is also not
-migrated into the external statistics.
+An earlier proposal to base every meter-level statistic on `meter_id` alone is
+superseded: a physical meter can have independent registers/channels that
+require separate series. The stable physical `meter_id` remains distinct from
+source PDS identity, while a stable `channel_id` is included when needed to
+distinguish series. Dwelling aggregates remain separate at dwelling scope.
+Current statistic IDs and private progress keys are not changed until an
+explicit migration maps each existing series without combining incompatible
+quantities. Legacy consumption-sensor Recorder history is also not migrated
+into the external statistics.
 
 The API inventory also discovers account-level threshold-alert endpoints and
 dwelling current/completed-alert endpoints
@@ -213,16 +212,18 @@ absent from this branch and the quality-scale status remains `todo`.
 
 ## Prioritized recommendations for task 2
 
-1. **Define statistics identity and migration.** The intended meter-level
-   statistic ID uses only a stable meter identifier, not dwelling `local_id` or
-   fluid; keep dwelling aggregates fluid-scoped. Preserve or explicitly migrate
-   existing Recorder series and private progress. Resolve PR #35's `fluid_key`
-   change in that context rather than treating it as a harmless terminology
-   update. Keep entity unique IDs as a separate compatibility decision.
-2. **Separate physical identity from source identity.** Define a source-neutral
-   meter identity and explicit OCEA-PDS and MQTT-source identifiers, plus
-   evidence-based association and duplicate/conflict rules. Do not assume an
-   OCEA PDS ID equals a wmbusmeters meter ID.
+1. **Preserve statistics identity until migration is defined.** Distinguish a
+   stable physical `meter_id` from a per-register/channel `channel_id`; use
+   both for separate series where necessary. Keep dwelling aggregates
+   dwelling-scoped. Preserve existing Recorder IDs and private progress until
+   a tested migration maps every series. Resolve PR #35's `fluid_key` change
+   in that context rather than treating it as harmless terminology. Keep
+   entity unique IDs as a separate compatibility decision.
+2. **Separate source scope from physical identity.** Define source references
+   for account-, dwelling-, measurement-point-, meter-, or channel-scoped
+   observations. An OCEA PDS is a measurement point, not necessarily a
+   physical meter; preserve dwelling aggregate measurements without attaching
+   them to a meter.
 3. **Specify measurement semantics.** Define fluid/energy types, units,
    consumption versus cumulative-index semantics, timestamps/timezone, missing
    data, corrections, and handling of potentially overlapping dwelling and
@@ -230,10 +231,11 @@ absent from this branch and the quality-scale status remains `todo`.
 4. **Define alert normalization separately from readings.** Preserve the
    distinction between an unknown estimate and no leak, and specify how
    source-specific alerts map to a shared event lifecycle.
-5. **Choose the MQTT ownership path from real data.** Obtain the actual
-   wmbusmeters configuration and representative non-sensitive payloads; then
-   select direct native subscription or MQTT Discovery, define validation and
-   availability behavior, and test entry unload/reload.
+5. **Choose one `wmbusmeters` ingestion path from the real deployment.** Inspect
+   its configuration and representative non-sensitive data; then select
+   direct native MQTT subscription or explicitly selected MQTT Discovery
+   entities. Do not make both paths prerequisites or implement both by
+   default; define validation and availability behavior and test unload/reload.
 6. **Keep the OCEA adapter boundary and quality gates intact.** Keep B2C/API
    behavior isolated from the future domain model; update quality-scale status
    and guarded tests whenever compliance changes.

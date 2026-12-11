@@ -89,7 +89,7 @@ while permitting safe deduplication:
 
 | Object | Responsibility | Important fields |
 | --- | --- | --- |
-| `Alert` | One canonical business incident, possibly supported by one or more source observations. | `alert_id`; optional `meter_id`, `binding_id`, `dwelling_id`; normalized `category`; optional `severity`; lifecycle `status`; `first_seen_at`; optional `occurred_at`, `resolved_at`; acknowledgement metadata; safe description/details |
+| `Alert` | One canonical business incident, possibly supported by one or more source observations. | `alert_id`; optional `meter_id`, `source_reference_id`, `dwelling_id`; normalized `category`; optional `severity`; lifecycle `status`; `first_seen_at`; optional `occurred_at`, `resolved_at`; acknowledgement metadata; safe description/details |
 | `AlertObservation` | One source's report or snapshot about an alert. | `observation_id`; `alert_id`; `source_id`; optional source alert/event ID; source scope; source category/level/status; optional source acknowledgement status; source start/end times; `first_seen_at`, `last_seen_at`; sanitized source facts |
 | `AlertEvent` | One meaningful lifecycle change to the canonical alert. | `alert_event_id`; `alert_id`; event type; `occurred_at`; `observed_at`; optional originating observation or local actor type |
 
@@ -98,6 +98,10 @@ the source belongs to each observation, while the canonical alert can have
 several observations. If no cross-source match is justified, create separate
 alerts, each with its own observation. Do not discard a source report when
 correlation is uncertain.
+
+These are logical domain records, not a promise to persist every observation.
+Task 3 defines the initial persistence boundary; durable alert/event history
+and restart recovery remain open decisions in this task.
 
 The model must distinguish:
 

@@ -202,13 +202,25 @@ In particular:
 - account for both Recorder history and the private progress key when migrating
   any statistic ID.
 
-Task 2 records the requested future target for meter-level statistics: identify
-the series by the stable meter ID, without `local_id` or fluid. This is not
-implemented by the current code. Before migration, resolve the stable meter
-identity and map each old statistic/progress key to it. If one physical device
-has multiple independent registers or incomparable quantities, keep distinct
-series by register/measurement identity rather than putting them under one
-statistic ID. Dwelling aggregates remain separate by resource.
+The existing dwelling aggregate series are required behavior and must continue
+to be published from dwelling-scoped OCEA measurements. Do not remove them,
+attach them to a physical meter, or change their statistic IDs as a side effect
+of introducing the generalized source-reference model.
+
+Task 2 now distinguishes stable physical-meter identity from statistical-series
+identity. Use the stable `meter_id` when a meter has one compatible series; if
+it has independent registers/channels, include the stable `channel_id` with
+the meter identity so each series remains distinct. A PDS ID is a source
+measurement-point reference, not a physical-meter identity. Dwelling
+aggregates remain dwelling-scoped and separate from meter series, with
+resource-specific identities.
+
+This is a target model, not an instruction to rewrite current IDs. The current
+`local_id`/PDS/fluid statistic IDs and their private progress keys remain
+unchanged until an explicit, tested migration maps every existing series to a
+meter/channel or dwelling/resource identity without merging incomparable
+quantities. Do not change statistic IDs merely to obtain a more uniform
+architecture.
 
 Home Assistant can continue statistics across compatible unit changes, but
 incompatible units or a changed measurement meaning can stop or corrupt a
@@ -241,8 +253,9 @@ remain unnormalized until evidence is available.
 
 ## Open decisions before implementation
 
-1. Select the stable internal meter identifier and migration mapping for the
-   future meter-level statistic ID, including any multi-register case.
+1. Define the stable meter/channel identity for each statistical series and a
+   complete migration mapping from existing statistic/progress keys before
+   changing any ID.
 2. Verify actual payloads, units, and temporal semantics before adding gas,
    electricity, flow, power, or temperature to an OCEA/MQTT source adapter.
 3. Decide whether future native entities should expose source intervals,

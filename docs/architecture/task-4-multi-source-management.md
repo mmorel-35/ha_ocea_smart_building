@@ -108,7 +108,7 @@ when later source facts contradict it.
 
 - When OCEA is the reference source, an unmatched radio record does not create
   a `PhysicalMeter`, device, entity, or external-statistics series.
-- The application may retain a bounded unresolved `MeterSourceBinding` and
+- The application may retain a bounded unresolved `SourceReference` and
   minimal verified candidate facts for reconciliation. It must not retain raw
   MQTT payloads just to keep unmatched data.
 - Measurements from an unresolved binding remain source-attributed and
@@ -120,7 +120,13 @@ when later source facts contradict it.
 - When a reference source is removed or unavailable, do not delete confirmed
   meters or bindings just because discovery is temporarily incomplete.
 
-## Existing Home Assistant entities as a source
+## Future option: existing Home Assistant entities as a source
+
+This is a researched alternative, not a prerequisite of the initial
+architecture. The initial use case is to consume data published by
+`wmbusmeters` over MQTT. Task 8 will inspect the actual deployment and select
+either direct subscription to its MQTT data or explicitly selected entities
+already created by MQTT Discovery. Do not implement both paths by default.
 
 The Home Assistant registries and state machine provide a second possible
 ingestion path; they must not be conflated:
@@ -202,13 +208,13 @@ measurements from two physical sources. If both paths are enabled for the same
 producer, they must be linked to one source identity and deduplicated by a
 verified source record identity, or only one path should be selected.
 
-The current recommendation is to keep both direct-source adapters and an
-optional Home Assistant entity-source adapter compatible with the same
-`SourceObservation` ingestion port. Before choosing which path to implement
-for a source, inspect its discovery payload, registry metadata, state
-semantics, and the user's preference. Do not conclude that direct MQTT is the
-only viable route, and do not auto-associate entities merely because Home
-Assistant registered them.
+Task 8 owns the path decision after inspecting the deployed `wmbusmeters`
+configuration and the user's actual data flow. The initial implementation
+should support only the selected path. Keep the entity-source adapter as a
+future option if direct MQTT is selected, or choose it for the initial source
+only if the deployed setup already provides the required MQTT-discovered
+entities and their state semantics are sufficient. Do not auto-associate
+entities merely because Home Assistant registered them.
 
 ## Measurement compatibility and source selection
 
@@ -348,21 +354,25 @@ disable unrelated meters or sources.
 3. Auto-associate only exact, unique serial matches with no known physical
    contradiction. Preserve ambiguous candidates and add explicit manual
    association only in a later configuration task.
-4. Keep source observations independently stored with provenance. Build
-   per-resource/per-kind selection profiles; do not globally prefer OCEA or
-   MQTT and do not merge unlike quantity kinds.
-5. Before implementing MQTT matching, verify which driver fields are true
-   serials, how their case and separators are defined, which units/quality
+4. Keep source observations logically distinct with provenance. This does not
+   require persisting every observation; task 3 defines which identity and
+   history data survive restart. Build per-resource/per-kind selection
+   profiles; do not globally prefer OCEA or MQTT and do not merge unlike
+   quantity kinds.
+5. In task 8, inspect the actual `wmbusmeters` setup and choose one ingestion
+   path. Before implementing MQTT matching, verify which driver fields are
+   true serials, how their case and separators are defined, which units/quality
    facts exist, and what update cadence/availability semantics apply.
 6. Before supporting multiple sources for one entity, select freshness
    windows, source reliability ranks, quality mapping, and conflict tolerances
    from verified source contracts.
 
-Open implementation decisions are the confirmed `wmbusmeters` serial field
-and its uniqueness/case guarantees, normalization exceptions, source-specific
-reliability/freshness values, the behavior for equally ranked conflicting
-observations, and how users may review or correct an association. These do not
-justify weakening the default no-uncertain-match rule.
+Open implementation decisions are the Task 8 ingestion-path choice, the
+confirmed `wmbusmeters` serial field and its uniqueness/case guarantees,
+normalization exceptions, source-specific reliability/freshness values, the
+behavior for equally ranked conflicting observations, and how users may review
+or correct an association. These do not justify weakening the default
+no-uncertain-match rule.
 
 ## Task 4 acceptance checklist
 
