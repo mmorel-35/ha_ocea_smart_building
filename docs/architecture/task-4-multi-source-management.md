@@ -120,6 +120,96 @@ when later source facts contradict it.
 - When a reference source is removed or unavailable, do not delete confirmed
   meters or bindings just because discovery is temporarily incomplete.
 
+## Existing Home Assistant entities as a source
+
+The Home Assistant registries and state machine provide a second possible
+ingestion path; they must not be conflated:
+
+- The [**entity registry**](https://contributors.home-assistant.io/core/integrations/entity-registry/)
+  records entity metadata and user choices, including
+  the platform, unique ID, current entity ID, config entry/device association,
+  and whether the entity is disabled. The entity ID is user-changeable.
+- The [**device registry**](https://contributors.home-assistant.io/core/integrations/device-registry/)
+  records source-provided device identifiers,
+  connections, manufacturer, model, and optional serial number. Device
+  identifiers are scoped to a config entry, and `serial_number` is not
+  guaranteed to be unique.
+- The [**state machine**](https://contributors.home-assistant.io/core/internals/states/)
+  holds current values and state attributes. Read and
+  observe selected entity states through Home Assistant's state helpers; the
+  registries alone do not provide live meter readings.
+
+Home Assistant documents state-change and registry-update listeners in its
+[integration event helpers](https://contributors.home-assistant.io/core/integrations/events/).
+
+The project already uses the entity and device registries to reconcile its own
+legacy entities/devices during config-entry migration in
+[`__init__.py`](../../custom_components/ocea_smart_building/__init__.py).
+That code does not currently ingest states from entities owned by other
+integrations.
+
+Automatic entity creation is not unique to `wmbusmeters`:
+
+| Producer/integration | Documented Home Assistant behavior | Relevance and caveat |
+| --- | --- | --- |
+| [Home Assistant MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) | An MQTT producer can publish discovery configuration and state topics; Home Assistant creates MQTT entities/devices and records unique IDs in its registries. | Generic path for MQTT publishers; the entity metadata is still not proof of a physical meter match. |
+| [`wmbusmeters` Home Assistant add-on](https://github.com/wmbusmeters/wmbusmeters-ha-addon/blob/main/wmbusmeters-ha-addon-edge/DOCS.md) | Per-meter discovery can be disabled, automatic, or manual. Automatic mode builds entities from the meter telegram and driver fields; defaults vary across add-on tracks. | Directly relevant to radio meters; inspect the deployed version and discovery payload before relying on its identifiers or serial fields. |
+| [OpenMQTTGateway](https://docs.openmqttgateway.com/integrate/home_assistant.html) and [Theengs Gateway](https://gateway.theengs.io/use/use.html) | Publish MQTT discovery for supported decoded devices, including BLE and/or RTL_433 sources. | Shows other MQTT-to-Home-Assistant entity producers; device classes, fields, and meter suitability depend on the source. |
+| [Zigbee2MQTT](https://www.zigbee2mqtt.io/guide/usage/integrations/home_assistant.html) | Uses MQTT discovery to add devices and entities to Home Assistant. | Another integration-owned MQTT discovery path; its device identifiers are Zigbee2MQTT source identifiers. |
+| [rtl_433 Home Assistant integration](https://github.com/rtl-433-hass/rtl_433/blob/main/docs/device-discovery.md) | Lists heard devices, then asks the user to add or ignore them; discovery does not automatically add every heard device. | Illustrates a curated discovery workflow rather than automatic entity creation. |
+
+These are verified examples, not an exhaustive catalog. Whether any discovered
+entity represents a useful water/energy meter must be evaluated from its
+device/entity metadata and live state, not inferred from the integration name.
+
+### Optional Home Assistant entity-source adapter
+
+An adapter over existing Home Assistant entities could allow this integration
+to consume compatible data from `wmbusmeters` MQTT Discovery and other
+integrations without subscribing to each producer's MQTT topics. It would:
+
+1. Require explicit user selection of a device/entity or another narrow
+   configured scope; never import every sensor or every radio device in range.
+2. Use registry metadata to locate the selected entity and its provider.
+   Persist a source-scoped registry reference such as `(platform, unique_id)`,
+   not the user-editable `entity_id` as physical identity.
+3. Use device registry serial/manufacturer/model only when the producer
+   actually supplies them. A device ID, identifier tuple, friendly name, or
+   entity unique ID is not a cross-integration meter ID.
+4. Read the current value and unit/device/state classes from the state machine,
+   subscribe to state changes with Home Assistant helpers, and clean up those
+   listeners on entry unload. Handle removed, disabled, unavailable, unknown,
+   stale, and unit-incompatible entities explicitly.
+5. Normalize the resulting state into the same source observation contract as
+   direct OCEA/MQTT adapters; do not expose the external entity's state as if
+   this integration owned it.
+
+This route is broader than direct MQTT but inherits the semantics chosen by
+the upstream integration: it may publish rounded, converted, aggregated, or
+incomplete state, and may not expose a serial number. Registry metadata is a
+discovery aid, not a guarantee of value quality or physical identity.
+
+### Compare ingestion paths before choosing
+
+| Path | Strength | Main risk |
+| --- | --- | --- |
+| Direct MQTT adapter through Home Assistant's MQTT API | Preserves source-level fields, identity, units, timestamps, and quality where the producer publishes them. | Requires verified topics, payload contract, availability handling, and MQTT-specific maintenance. |
+| Home Assistant entity-source adapter | Can reuse entities from MQTT Discovery or non-MQTT integrations through one Home Assistant-facing contract. | Depends on upstream entity semantics, user selection, state/registry lifecycle, and optional device identity metadata. |
+| Producer MQTT Discovery only | Lets the producer create standalone Home Assistant entities with little integration code. | Does not itself associate those entities with OCEA meters, apply the multi-source policy, or maintain this integration's meter identity. |
+
+Do not treat direct MQTT and its discovered HA entities as two independent
+measurements from two physical sources. If both paths are enabled for the same
+producer, they must be linked to one source identity and deduplicated by a
+verified source record identity, or only one path should be selected.
+
+The current recommendation is to keep both direct-source adapters and an
+optional Home Assistant entity-source adapter compatible with the same
+`SourceObservation` ingestion port. Before choosing which path to implement
+for a source, inspect its discovery payload, registry metadata, state
+semantics, and the user's preference. Do not conclude that direct MQTT is the
+only viable route, and do not auto-associate entities merely because Home
+Assistant registered them.
+
 ## Measurement compatibility and source selection
 
 ### Candidate eligibility

@@ -27,6 +27,7 @@ C4Component
     Component(sourcePorts, "Source ports", "Python protocols", "Expose pull-source and observation-ingestion contracts")
     Component(oceaAdapter, "OCEA adapter", "Existing OCEA client and typed models", "Fetches OCEA data and maps validated responses to source observations")
     Component(mqttAdapter, "MQTT adapter", "Home Assistant MQTT API", "Subscribes, validates messages, and submits normalized observations")
+    Component(haEntityAdapter, "HA entity source adapter", "Entity/device registries and state helpers", "Consumes explicitly selected entities owned by other integrations")
     Component(registryPort, "Registry port", "Python protocol", "Loads and saves stable meter identities and source bindings")
     Component(storeAdapter, "Registry persistence", "Home Assistant Store", "Persists the domain registry without credentials or raw MQTT payloads")
     Component(coordinator, "HA coordinator", "DataUpdateCoordinator", "Publishes domain snapshots and refresh notifications to entity platforms")
@@ -43,12 +44,15 @@ C4Component
   Rel(runtime, homeAssistant, "Uses config-entry lifecycle and HTTP session")
   Rel(runtime, oceaAdapter, "Creates and owns")
   Rel(runtime, mqttAdapter, "Starts and unloads subscriptions")
+  Rel(runtime, haEntityAdapter, "Resolves selected entities and unloads listeners")
   Rel(application, sourcePorts, "Invokes pull and ingestion contracts")
   Rel(oceaAdapter, sourcePorts, "Implements pull-source contracts")
   Rel(mqttAdapter, sourcePorts, "Submits observations through")
+  Rel(haEntityAdapter, sourcePorts, "Submits normalized state observations")
   Rel(oceaAdapter, b2c, "Authenticates through", "HTTPS")
   Rel(oceaAdapter, oceaApi, "Fetches validated source data", "HTTPS/JSON")
   Rel(mqttAdapter, haMqtt, "Subscribes through", "Home Assistant MQTT API")
+  Rel(haEntityAdapter, homeAssistant, "Reads registry metadata and selected states")
   Rel(application, domainCore, "Applies source-neutral rules")
   Rel(application, registryPort, "Loads and saves meter associations")
   Rel(storeAdapter, registryPort, "Implements")
@@ -74,7 +78,7 @@ for the core library must be decided before implementation.
 | --- | --- | --- |
 | Domain core | Task 2 entities, value validation, source references, measurement semantics, and explicit association state | Home Assistant imports, HTTP, config entries, MQTT topics, Recorder, credentials, or source payloads |
 | Application services | Orchestrating discovery/ingestion, resolving source references to bindings, requesting persistence, selecting observations, and producing meter snapshots | Network calls, Home Assistant lifecycle, OCEA field names, MQTT JSON parsing, or entity state |
-| Source adapters | OCEA authentication/API calls and response mapping; MQTT subscription, payload validation, and mapping to normalized source observations | Assigning an uncertain physical identity or deciding a global source priority |
+| Source adapters | OCEA authentication/API calls and response mapping; MQTT subscription and payload validation; optional mapping of explicitly selected HA entity states | Assigning an uncertain physical identity or deciding a global source priority |
 | Persistence adapter | Stable `meter_id` allocation/mapping, source bindings, and any association state that must survive restart | Credentials, tokens, cookies, or raw authenticated responses |
 | Home Assistant runtime | Config flow, entry/subentry lifecycle, async scheduling, `DataUpdateCoordinator`, platforms, diagnostics, and unload cleanup | Source-neutral business rules or implicit meter merges |
 | History/Recorder adapter | Historical OCEA backfill, corrections, Recorder API calls, and stable external statistic IDs | Defining physical meter identity or combining incompatible measurement channels |
@@ -107,7 +111,8 @@ for the core library must be decided before implementation.
   coordinator, and history worker unless a later task justifies changing that
   structure.
 - The runtime constructs adapters and services, forwards platforms, starts
-  workers/subscriptions, and registers their cleanup with entry unload.
+  workers/subscriptions/state listeners, and registers their cleanup with
+  entry unload.
 - `DataUpdateCoordinator` is the Home Assistant-facing snapshot boundary.
   Polling remains at the existing five-hour interval for current OCEA data;
   history remains an independent worker. A future MQTT update submits a
@@ -134,7 +139,8 @@ objects from task 2 and keep transport-specific shapes inside adapters.
 | --- | --- | --- |
 | `PullSource.discover()` | Application → OCEA adapter | Returns source references and verified meter facts |
 | `PullSource.fetch_observations(reference, window)` | Application → OCEA adapter | Returns normalized observations with source provenance and explicit quantity/time semantics |
-| `ObservationIngestor.ingest(source_id, observations)` | MQTT adapter → application | Resolves source bindings, applies domain validation, persists identity changes, and emits an updated snapshot |
+| `ObservationIngestor.ingest(source_id, observations)` | MQTT or HA entity adapter → application | Resolves source bindings, applies domain validation, persists identity changes, and emits an updated snapshot |
+| `HAEntitySource.observe(selection)` | HA entity source adapter → application | Resolves an explicitly selected registry entry, reads its state, and submits future state changes as source observations |
 | `MeterRegistry.load()` / `save(snapshot)` | Application → persistence adapter | Reads/writes stable meter identities and source bindings |
 | `MeterQuery.snapshot(scope)` | HA coordinator → application | Returns a read-only, source-neutral current snapshot suitable for HA projection |
 | `HistoricalMeasurementQuery.fetch(binding, window)` | History worker → application/source port | Retrieves normalized dated measurements for backfill or correction; it does not rely on the current snapshot |
@@ -150,6 +156,13 @@ does not need to implement that pull protocol: its HA adapter uses the native
 MQTT subscription API and calls `ObservationIngestor`. Subscription setup
 returns an unsubscribe handle owned by the entry runtime. No generic event bus
 is introduced.
+
+A possible `HAEntitySource` uses the entity/device registry for metadata and
+the state machine for current values. Selection must be explicit, must not
+rely on user-editable entity IDs as meter identity, and must handle upstream
+entity removal/unavailability. Registry lookup alone is not a measurement
+source. This adapter can reuse MQTT-discovered entities or entities from other
+integrations without adding their protocols to the domain.
 
 The Recorder adapter consumes normalized dated measurements and creates
 Home Assistant metadata/records. Its statistic ID formatter must use the
@@ -218,8 +231,11 @@ Home Assistant storage, or MQTT.
 Topics, payload fields, units, availability, and source configuration remain
 unverified until the actual `wmbusmeters` deployment is inspected. Task 8 must
 validate those details before enabling a production subscription. MQTT
-Discovery is not the selected path for unified OCEA/MQTT meters because it
-creates entities outside this integration's association and selection model.
+Discovery creates entities owned by the MQTT integration; it does not by
+itself unify them with OCEA meters. A selected HA entity-source adapter could
+consume those entities, or entities from other integrations. Direct MQTT and
+HA entity ingestion remain alternative paths for the same source and must not
+duplicate one observation; task 4 compares the trade-offs.
 
 ### Alert and Recorder flows
 
@@ -253,9 +269,11 @@ creates entities outside this integration's association and selection model.
    five-hour polling. Migrate Recorder statistic IDs and private progress
    before switching meter-level IDs to the stable meter identity.
 6. **Add MQTT only after its contract is verified.** Implement the adapter and
-   subscription lifecycle behind the same ingestion port, with no domain or
-   entity exposure for unresolved meters. Topic configuration and payload
-   validation are later-task work.
+   subscription lifecycle behind the same ingestion port, or use the
+   explicitly selected HA entity-source adapter when an upstream integration
+   already exposes suitable values. Do not ingest the same source through both
+   paths. Keep unresolved meters out of entity exposure. Topic configuration
+   and payload validation are later-task work.
 7. **Remove legacy paths only after parity is demonstrated.** Keep compatibility
    bridges until tests prove equivalent setup, current readings, historical
    corrections, and unload behavior.
