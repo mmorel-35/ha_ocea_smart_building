@@ -41,8 +41,9 @@ and a canonical value used only for verified comparison.
 Association is exclusively an evidence-derived automatic decision and requires
 every automatic-association gate. No explicit user choice or manual
 reconciliation is provided or planned. A failed match remains unestablished,
-whereas a fact that contradicts an existing confirmed binding invalidates that
-specific binding. Temporary source unavailability does neither.
+whereas only a sufficiently reliable, verified fact that contradicts an existing
+confirmed binding invalidates that specific binding. Temporary source
+unavailability or incomplete evidence does neither.
 
 Associations from source objects to domain objects are explicit. A
 `SourceReference` may remain unassociated while its target is unknown or
@@ -51,6 +52,10 @@ domain model. This provenance rule does not require durable storage of every
 observation; task 3 defines what survives restart. Do not merge physical
 meters based only on similar serials, fluid, location, or readings. If an
 association cannot be established confidently, leave it `unestablished`.
+The creation or retention of a `SourceReference` is not itself an identity
+proof and does not create a physical-meter association. An `unestablished`
+source reference may be retained for provenance without a persisted association
+candidate.
 Do not create an entity or statistic for an unassociated radio meter and
 do not use its measurements for an OCEA meter.
 
@@ -100,10 +105,15 @@ The lifecycle is subject to these transitions:
    inventory, a required serial is absent, or a later source observation cannot
    verify the binding. These facts are absence or unavailability, not proof of
    physical replacement or deletion.
-3. `confirmed` -> `invalidated` only on a known, direct contradiction: serial
-   change, incompatible fluid, conflicting manufacturer/model evidence,
-   uniqueness loss, or a binding conflict that cannot coexist with the
-   association.
+3. `confirmed` -> `invalidated` only on a verified, direct contradiction:
+   for example a sufficiently reliable serial change or incompatible fluid,
+   conflicting manufacturer/model evidence established from reliable facts,
+   or a binding conflict that proves the existing proof invariant false.
+   A temporary collection anomaly, incomplete or isolated response, missing
+   serial, or merely apparent loss of uniqueness is not sufficient. If the
+   information is incomplete or uncertain, retain the binding as
+   `temporarily_unverifiable`; do not invalidate it and never create an
+   alternative association by heuristic or intervention.
 4. `temporarily_unverifiable` -> `confirmed` when the original facts become
    verifiable again and remain consistent, without silently changing the binding
    or serial.
@@ -121,10 +131,10 @@ Missing data must not be interpreted as contradiction:
 | A source is temporarily unavailable or temporarily stops reporting the reference | A confirmed binding becomes `temporarily_unverifiable`; retain it, block it from current-state selection, and keep history. |
 | An OCEA equipment record disappears from the selected dwelling inventory | No replacement inference; a confirmed binding becomes `temporarily_unverifiable`. |
 | A required serial becomes absent | The binding becomes `temporarily_unverifiable` while the record remains otherwise known. A previously unknown candidate remains `unestablished`. |
-| A serial value changes | Direct evidence of a different serial for the binding; invalidate the old binding. Do not infer a replacement. |
-| The fluid declared for the binding changes incompatibly | Invalidate the old binding because a directly incompatible fluid is known. |
-| Manufacturer or model becomes known and incompatible | Invalidate the binding. Unknown or missing facts do not disprove an otherwise complete match. |
-| A new source reference conflicts with an existing confirmed binding | Keep a confirmed binding only until direct contradictory evidence is known; mark the conflicting candidate `unestablished` and do not merge or replace it. If the conflict destroys the existing uniqueness or proves incompatibility, invalidate the existing binding. |
+| A serial value changes | Reliable direct evidence of a different serial for the binding; invalidate the old binding. An isolated or inconsistent reading is not sufficient. Do not infer a replacement. |
+| The fluid declared for the binding changes incompatibly | Invalidate the old binding only because a sufficiently reliable and directly incompatible fluid is known. |
+| Manufacturer or model becomes known and incompatible | Invalidate the binding only on sufficiently reliable contradictory evidence. Unknown or missing facts do not disprove an otherwise complete match. |
+| A new source reference conflicts with an existing confirmed binding | Keep a confirmed binding until direct, sufficiently reliable contradictory evidence is known; mark the conflicting candidate `unestablished` and do not merge or replace it. If a complete verified inventory establishes a uniqueness contradiction or another proof invariant false, invalidate the existing binding. An isolated or incomplete ambiguity keeps the binding `temporarily_unverifiable` instead. |
 | A source reference is replaced with a new opaque reference | Absence of the old reference is not replacement proof. Retain/temporarily withhold the old binding as applicable; establish only a new candidate when complete evidence exists. |
 
 The state is about current eligibility of an association. It does not rewrite

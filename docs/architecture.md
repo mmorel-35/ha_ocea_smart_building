@@ -366,6 +366,15 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   absence keeps a previously confirmed binding non-selected, not invalidated;
   direct contradictions invalidate that exact binding terminally. Invalidated
   bindings are never revived or reassigned by heuristics or user choice.
+- Persisted source references may preserve `unestablished` provenance, but no
+  association candidate is durable until the binding has been confirmed.
+  Once confirmed, `confirmed`, `temporarily_unverifiable`, and `invalidated`
+  states survive restart; invalidated bindings remain terminal.
+- A temporary collection anomaly or incomplete response does not invalidate a
+  confirmed binding. A loss of apparent uniqueness causes invalidation only
+  when sufficiently reliable and verified evidence establishes the
+  contradiction; otherwise use `temporarily_unverifiable` and keep the binding
+  out of current-state selection.
 - Lifecycle changes preserve source provenance and existing Home Assistant
   statistics. Historical observations retain their source attribution, while
   observations from a temporarily unverifiable or invalidated binding cannot

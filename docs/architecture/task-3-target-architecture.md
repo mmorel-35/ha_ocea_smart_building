@@ -85,7 +85,7 @@ and Recorder calls in their adapters.
 | Domain core | Task 2 entities, source scopes, measurement channels, value validation, measurement semantics, and explicit association state | Home Assistant imports, HTTP, config entries, MQTT topics, Recorder, credentials, or source payloads |
 | Application services | Orchestrating discovery/ingestion, resolving source references to domain scopes, requesting identity persistence, selecting observations, and producing meter/dwelling snapshots | Network calls, Home Assistant lifecycle, OCEA field names, MQTT JSON parsing, or entity state |
 | Source adapters | OCEA authentication/API calls and response mapping; any later source adapter chosen for `wmbusmeters` | Assigning an uncertain physical identity or deciding a global source priority |
-| Persistence adapter | Stable meter/channel identity mappings and confirmed source associations that must survive restart | Credentials, tokens, cookies, normalized measurement history, or raw authenticated responses |
+| Persistence adapter | Stable meter/channel identity mappings and the complete persisted lifecycle of associations that have been confirmed: `confirmed`, `temporarily_unverifiable`, and `invalidated`, including terminal invalidation after restart | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, or persistent candidates for references that have never been confirmed |
 | Home Assistant runtime | Config flow, entry/subentry lifecycle, async scheduling, `DataUpdateCoordinator`, platforms, diagnostics, and unload cleanup | Source-neutral business rules or implicit meter merges |
 | History/Recorder adapter | Historical OCEA backfill/corrections, dwelling aggregates, Recorder API calls, and compatible statistic series | Defining physical meter/channel identity or combining incompatible measurement series |
 
@@ -125,12 +125,14 @@ and Recorder calls in their adapters.
   Fluid validates correspondence but never identifies a meter by itself.
   Unestablished observations remain available through their source references
   without being assigned to a physical meter or exposed as dwelling entities.
-- Associations persist a lifecycle state of `unestablished`, `confirmed`,
-  `temporarily_unverifiable`, or `invalidated`. `unestablished` is for no
-  confirmed proof and may be represented without persistent candidate state;
-  `temporarily_unverifiable` and `invalidated` are persisted only for bindings
-  that were previously confirmed. Ambiguity, missing evidence, and conflict are
-  reasons/counters within diagnostics, not additional lifecycle states.
+- Associations use a lifecycle state of `unestablished`, `confirmed`,
+  `temporarily_unverifiable`, or `invalidated`. A `SourceReference` may exist
+  and preserve provenance in `unestablished` state without creating or persisting
+  an association candidate. Once a binding has been confirmed, its complete
+  lifecycle persists across restarts, including `temporarily_unverifiable` and
+  `invalidated`; a persisted invalidation remains terminal. Ambiguity, missing
+  evidence, and conflict are reasons/counters within diagnostics, not additional
+  lifecycle states.
 - A `MeasurementSelectionPolicy` in the application layer chooses which
   compatible observation backs a Home Assistant value. It is an interface,
   not a hard-coded rule that OCEA always wins. Task 4 defines the actual
@@ -205,10 +207,14 @@ identity is a migration contract, not part of a source adapter.
 ## Persistence and restart guarantees
 
 - Persist stable domain identities (`meter_id`, `dwelling_id`, and any required
-  `channel_id`), source references, and explicit associations in the private
-  identity registry. An `unestablished` candidate is not persisted; temporary
-  absence and an explicit invalidation are lifecycle facts and require persistence
-  for a binding that was previously confirmed.
+  `channel_id`) and the lifecycle of explicit associations in the private
+  identity registry. Source references may be persisted independently to preserve
+  scope and provenance for observations, including when they remain
+  `unestablished`. Do not persist a candidate association or candidate proof for
+  a reference that has never been confirmed. For bindings that have been
+  confirmed, persist `confirmed`, `temporarily_unverifiable`, and `invalidated`
+  states; an invalidated binding remains invalidated after restart and is not
+  recreated or reactivated silently.
 - For each persisted confirmed, temporary, or invalidated binding, retain the
   source reference IDs and scopes, the target `meter_id`/`channel_id`, lifecycle
   state, evidence state, last verification time, and a sanitized reason category
@@ -287,8 +293,13 @@ Recorder statistic series, not stored in a second measurement database.
 ### Meter association and source selection
 
 1. A source observation identifies its source reference and source scope.
-2. The registry finds the source reference or, only for a confirmed binding,
-   creates it in `unestablished` with no persisted candidate facts.
+2. The registry finds or creates the source reference independently of any
+   association, because the reference preserves source scope and observation
+   provenance. It remains `unestablished` when no complete match has established
+   a physical-meter association, and no association candidate or candidate proof
+   is persisted in that case. Only an association that was previously confirmed
+   participates in the persisted lifecycle states `confirmed`,
+   `temporarily_unverifiable`, or `invalidated`.
 3. A confirmed match associates it with a stable `meter_id` and, when needed,
    a `channel_id`; ambiguous matches remain `unestablished` and do not combine
    readings.

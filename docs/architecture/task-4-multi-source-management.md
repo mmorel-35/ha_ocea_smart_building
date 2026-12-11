@@ -176,9 +176,11 @@ The application changes lifecycle state only from verified evidence:
   This is absence, not replacement or deletion evidence. The meter identity,
   source reference, and historical attribution remain unchanged.
 - `confirmed` -> `invalidated` when a direct contradiction is known, including
-  serial change, incompatible fluid, conflicting manufacturer/model evidence,
-  loss of uniqueness, or a competing binding that proves the existing proof
-  invariant false.
+  serial change established by sufficiently reliable evidence, incompatible
+  fluid, conflicting manufacturer/model evidence, or a competing binding that
+  proves the existing proof invariant false. A verified loss of uniqueness may
+  establish such a contradiction, but an isolated, incomplete, or temporary
+  appearance of ambiguity does not.
 - `temporarily_unverifiable` -> `confirmed` when the original evidence becomes
   available and remains consistent.
 - `temporarily_unverifiable` -> `invalidated` when a direct contradiction is
@@ -196,19 +198,20 @@ The following source changes have distinct outcomes:
 | Source temporarily unavailable | Retain confirmed binding as `temporarily_unverifiable` | No observed value is eligible from the unavailable source; other fresh eligible sources may continue to select |
 | OCEA record disappears from inventory | No replacement inference; retain as `temporarily_unverifiable` | Exclude observations that belong to the unverifiable binding from current meter state |
 | Serial is absent | Retain as `temporarily_unverifiable`; unknown candidate remains `unestablished` | Historical source provenance remains intact; no current association from missing serial |
-| Serial changes | Invalidate the old binding | Existing observations keep source provenance; new observations are not associated until complete proof exists |
-| Fluid changes incompatibly | Invalidate the old binding | Stop future use of observations for the incompatible binding |
-| Manufacturer/model becomes directly incompatible | Invalidate the old binding | Missing facts alone do not disprove a match |
-| A new reference conflicts with a confirmed binding | Keep the confirmed binding until direct contradiction; keep the candidate `unestablished` | Do not merge, replace, or use the conflicting candidate for current state |
+| Serial changes reliably | Invalidate the old binding | Existing observations keep source provenance; new observations are not associated until complete proof exists |
+| Serial is inconsistently or incompletely reported | Keep or move the binding to `temporarily_unverifiable` | Exclude observations until the binding is verifiable; do not invalidate or replace the association |
+| Fluid changes incompatibly | Invalidate the old binding only on reliable direct evidence | Stop future use of observations for the incompatible binding |
+| Manufacturer/model becomes directly incompatible | Invalidate the old binding only on reliable direct evidence | Missing facts alone do not disprove a match |
+| A new reference conflicts with a confirmed binding | Keep the candidate `unestablished`; keep the confirmed binding until verified contradiction. If evidence is incomplete or ambiguous, move the binding to `temporarily_unverifiable` instead of invalidating it | Do not merge, replace, or use the conflicting candidate for current state |
 | An old opaque reference is replaced | Do not infer replacement from the reference change alone | Preserve old history; create a new candidate only from complete evidence |
 
-Future eligibility and historical attribution are separate. A
-`temporarily_unverifiable` or `invalidated` association does not feed current
-meter state and does not allow an unassociated source observation to be
-assigned to an OCEA meter. It does not delete, rewrite, or reattribute historical
-observations or existing Home Assistant statistics. Any later historical query
-continues to preserve source provenance and is not a mechanism to repair or
-change a binding.
+Future eligibility and historical attribution are separate. An association in
+`unestablished`, `temporarily_unverifiable`, or `invalidated` state does not feed
+current meter state and does not allow an unassociated source observation to be
+assigned to an OCEA meter. It does not delete, rewrite, or reattribute
+historical observations or existing Home Assistant statistics. Any later
+historical query continues to preserve source provenance and is not a mechanism
+to repair or change a binding.
 
 ### Unmatched and non-OCEA records
 
@@ -335,7 +338,9 @@ historical queries compare observations for the requested interval without
 discarding them merely because that interval is old. A candidate is eligible
 only when:
 
-- its binding is confirmed to the same physical meter;
+- its binding is exactly `confirmed` for the same physical meter;
+- bindings in `unestablished`, `temporarily_unverifiable`, or `invalidated`
+  state are explicitly excluded, regardless of whether they have observations;
 - resource and quantity kind are understood and equal to the requested
   measurement;
 - its unit is known and either equal to the comparison unit or safely
@@ -355,7 +360,9 @@ Use a policy per resource and quantity kind rather than a global source
 priority:
 
 1. **Validate compatibility.** Reject invalid values, unknown semantics,
-   incompatible units, and observations for `unestablished` bindings.
+   incompatible units, and all observations whose association state is
+   `unestablished`, `temporarily_unverifiable`, or `invalidated`. Only
+   `confirmed` observations are eligible for current-state selection.
 2. **Apply freshness.** For current state, use source- and kind-specific limits
    based on the documented update cadence. Instantaneous observations need a
    current timestamp; an interval consumption must cover a complete,
