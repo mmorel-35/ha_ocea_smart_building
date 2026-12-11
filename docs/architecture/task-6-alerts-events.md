@@ -3,9 +3,10 @@
 This document designs a source-independent alert lifecycle and Home Assistant
 exposure. OCEA's alert API is the intended source of truth for OCEA-reported
 incidents once its response contract is validated and ingestion is implemented;
-the current estimate-based binary sensor is only a projection, not the
-long-term alert detector. This document does not implement API polling, local
-alert rules, or new entities.
+the current estimate-based binary sensor remains an estimate projection, not
+the source of truth for OCEA alerts. Its existing behavior and identity are
+preserved. This document does not implement API polling, local alert rules, or
+new entities.
 
 ## Evidence and current behavior
 
@@ -23,10 +24,11 @@ readings:
 
 The current binary alert is derived from `estimated_leak > 0`, rather than the
 OCEA alert records designed for that purpose. It cannot represent OCEA's
-reported alert category, source lifecycle, or occurrence dates, and should not
-remain authoritative once API-backed alert ingestion is available. The
-numeric estimate can remain a separate measurement; it must not be used to
-invent an alert or silently act as a fallback when the alert API is unavailable.
+reported alert category, source lifecycle, or occurrence dates, and is not the
+source of truth for OCEA alerts. Preserve its existing estimate-derived
+behavior; expose confirmed OCEA alerts through new entities instead. The
+numeric estimate remains a separate measurement and must not be used to invent
+an alert or silently act as a fallback when the alert API is unavailable.
 There is no configurable threshold engine or shared alert model today. The
 binary sensor's Recorder history describes its old projection, not the source
 event's actual start or end time.
@@ -301,8 +303,9 @@ event, a user notification, and diagnostics. They should not be conflated.
 
 | Mechanism | Proposed role | Limits / safeguards |
 | --- | --- | --- |
-| Existing binary sensor | Preserve the stable per-meter leak summary entity, but replace its `estimated_leak > 0` input with the active OCEA `Fuite` alert once the API contract is validated. | No silent estimate-based fallback. Set on for a confirmed active alert; set off only after a successful complete response confirms none; retain unknown/unavailable semantics on missing or failed data. Preserve its unique ID, and explicitly assess that Recorder history will span the old estimate-derived and new API-derived meanings. |
-| Event entity | Expose lifecycle occurrences such as alert opened/resolved through a small number of stable entities per scope or meter, not one entity per alert. Use custom event types and safe attributes. | Core has no general alert event device class. `EventEntity` represents momentary occurrences and restores its last event; it is not a permanent alert store. Use standard event types only when their semantics match. |
+| Existing binary sensor | Preserve its existing estimate-derived per-meter behavior and stable identity; do not reuse it for OCEA alerts. | Its `estimated_leak > 0` meaning and Recorder series remain unchanged. It does not represent confirmed OCEA alert state. |
+| OCEA alert entities | Expose confirmed OCEA alert state through new stable entities, only after the API contract is validated. | Use distinct unique IDs; do not use estimates as a fallback. Retain unknown/unavailable semantics when alert data is missing or failed. |
+| Event entity | Expose alert lifecycle occurrences such as opened/resolved through dedicated stable entities per scope or meter, not one entity per alert. Use custom event types and safe attributes. | Core has no general alert event device class. `EventEntity` represents momentary occurrences and restores its last event; it is not a permanent alert store. Use standard event types only when their semantics match. |
 | Persistent notification | Optional user-facing message for a verified, actionable alert, preferably controlled by a user-facing policy. | Use a stable `notification_id` to update rather than duplicate. Dismissal is not alert acknowledgement or resolution; do not emit one notification on every poll. |
 | Recorder history | Preserve state changes from existing entities and record new stable entity/event-entity states. | Recorder history follows its retention policy; it is not a guaranteed permanent domain event log. Do not infer exact alert start/end times from old binary sensor states. |
 | Config-entry diagnostics | Existing handler reports sanitized account, per-dwelling coordinator, and history status. Future alert ingestion may add safe normalized counts or error categories. | Home Assistant redacts credentials, OCEA identifiers, serials, and location; do not include raw payloads. Diagnostics are not the alert history. |
@@ -324,14 +327,15 @@ entity boundary for user-facing event exposure.
 
 ## Migration and compatibility
 
-1. Keep the existing binary sensor's unique ID and estimate-derived meaning.
-   Do not repurpose its Recorder series as an API alert state. If validated API
-   alerts are implemented, expose their active state with a distinct stable
-   entity ID and emit lifecycle events through a small number of stable
+1. Keep the existing binary sensor's unique ID, estimate-derived meaning, and
+   behavior. Do not repurpose its Recorder series as an API alert state. If
+   validated API alerts are implemented, expose them through new, distinct
+   stable entities and emit lifecycle events through dedicated stable
    per-dwelling event entities, not one entity per alert.
-2. Keep the numeric estimated-leak sensor separate from the alert lifecycle.
-   Do not generate historical alerts from its numeric values without verified
-   units, threshold meaning, and start/end semantics. Its existing
+2. Keep the numeric estimated-leak sensor's identity, behavior, and reading
+   separate from the alert lifecycle. Do not generate historical alerts from
+   its numeric values without verified units, threshold meaning, and start/end
+   semantics. Its existing
    `WATER`/`MEASUREMENT` class mismatch is documented in
    [Task 5](task-5-fluids-measurements.md) and needs a separate tested
    correction that preserves its entity identity.
@@ -345,9 +349,11 @@ entity boundary for user-facing event exposure.
 5. Persist only the validated source identity/status needed to prevent
    duplicate lifecycle events across restarts. Use HA Recorder for
    user-facing event history; do not build a permanent canonical alert ledger.
-6. If new entities, actions, or services are eventually added, preserve
-   translations, stable unique IDs, entry unload cleanup, and tests for
-   idempotency, recovery, privacy, and lifecycle transitions.
+6. Do not change existing unique IDs, statistic IDs, or other persistent
+   identifiers as part of this evolution. If new entities, actions, or services
+   are eventually added, give new entities stable unique IDs and preserve
+   translations, entry unload cleanup, and tests for idempotency, recovery,
+   privacy, and lifecycle transitions.
 
 ## Decisions and evidence gates
 
@@ -377,9 +383,10 @@ entity boundary for user-facing event exposure.
    user configuration and update a stable notification ID instead of notifying
    on every poll.
 8. **Entity compatibility:** preserve the existing estimate sensor and binary
-   sensor IDs and meanings. Any API-backed alert state uses a new unique ID;
-   event entities are stable per dwelling and carry only safe normalized
-   attributes.
+   sensor IDs, meanings, and behavior. Do not change existing statistic IDs or
+   other persistent identifiers. Any API-backed alert state uses new entities
+   with new unique IDs; event entities are stable per dwelling and carry only
+   safe normalized attributes.
 
 The implementation evidence gate is a representative, authorized,
 non-sensitive set of alert responses that establishes available identity

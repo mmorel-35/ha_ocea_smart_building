@@ -35,7 +35,7 @@ C4Component
   Container_Boundary(integration, "OCEA Smart Building custom integration") {
     Component(configFlow, "Config flow", "Home Assistant", "Validates credentials and manages account and dwelling configuration")
     Component(runtime, "Entry runtime", "Home Assistant", "Owns source adapters, coordinators, history workers, and unload cleanup")
-    Component(domainCore, "Domain core", "Separate Python package", "Defines meters, source references, measurement channels, measurements, alerts, and source-neutral rules")
+    Component(domainCore, "Domain core", "Internal Python package", "Defines meters, source references, measurement channels, measurements, alerts, and source-neutral rules")
     Component(application, "Application services", "Python", "Coordinates discovery, association, ingestion, selection, and scoped measurement snapshots")
     Component(sourcePorts, "Source ports", "Python protocols", "Expose pull-source and observation-ingestion contracts")
     Component(oceaAdapter, "OCEA adapter", "Existing OCEA client and typed models", "Fetches OCEA data and maps validated responses to source observations")
@@ -68,14 +68,15 @@ C4Component
   Rel(entities, coordinator, "Exposes selected state")
 ```
 
-The source-neutral core and application rules will live in a separately
-maintained pure-Python package, not in Home Assistant integration modules. It
-has no Home Assistant dependency and is imported by the custom integration;
-it is a library, not a separately deployed service. Do not create the package
-or add a dependency until the domain model is ready for implementation. Keep
-OCEA authentication, Home Assistant lifecycle, coordinators, entity
-projection, MQTT subscriptions, and Recorder calls in their adapters. Any
-dependency introduction belongs in a standalone compatibility PR.
+The source-neutral domain will initially be developed as an internal Python
+package within `custom_components/ocea_smart_building/`. It must not depend on
+Home Assistant or on technical adapters; those adapters depend on the domain.
+No independent Python library, external distribution, or additional packaging
+mechanism will be created in this phase. Reconsider extracting the domain only
+if multiple independent consumers later justify it. Do not create the package
+until the domain model is ready for implementation. Keep OCEA authentication,
+Home Assistant lifecycle, coordinators, entity projection, MQTT subscriptions,
+and Recorder calls in their adapters.
 
 ## Layers and responsibilities
 
@@ -311,14 +312,16 @@ than pre-empted here.
 1. Use Ports and Adapters with explicit domain, application, source,
    persistence, and Home Assistant boundaries. Do not add a generic framework
    or internal event bus.
-2. The separate domain package defines opaque `meter_id`/`dwelling_id` values;
+2. The internal domain package defines opaque `meter_id`/`dwelling_id` values;
    the integration's private registry adapter persists their associations.
    Add `channel_id` only for independent registers. Source adapters retain
    scoped references. Current entity and Recorder IDs remain compatibility
    boundaries and require an explicit mapping before migration.
-3. Keep the domain core in a separate Python package with no Home Assistant
-   dependency. Create and pin that package only when the domain types and
-   behaviors are ready to implement; release dependency changes separately.
+3. Keep the domain core as an internal Python package with no Home Assistant or
+   adapter dependencies. Create it only when the domain types and behaviors
+   are ready to implement. Do not create an independent library, external
+   distribution, or additional packaging mechanism in this phase; reconsider
+   extraction only if multiple independent consumers justify it.
 4. Apply the per-resource/per-quantity selection policy from task 4; keep
    observations with their source provenance and expose no value for an
    unresolved conflict.
