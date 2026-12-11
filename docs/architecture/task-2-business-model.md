@@ -191,9 +191,12 @@ deleted or reassigned by an association lifecycle change.
   returned by the source, together with `source_id` and scope. It does not
   normalize this opaque identifier, derive it from another field, or infer
   that it is a physical serial.
-- A verified physical serial may be stored as raw source text plus a canonical
-  comparison text. Normalization rules are not applied to external references,
-  PDS IDs, MQTT topics, `meter`, `name`, or other opaque identifiers.
+- A verified physical serial has a raw source text and a canonical comparison
+  text. The raw text is temporary source-boundary processing evidence and
+  remains in memory only. The canonical text is the reversible representation
+  used for exact comparisons under the rules below. Normalization rules are not
+  applied to external references, PDS IDs, MQTT topics, `meter`, `name`, or
+  other opaque identifiers.
 - A source-provided serial number has three representations for design
   purposes: its exact raw text is temporary evidence used at the source
   boundary; its canonical text is the approved representation for exact
@@ -525,10 +528,12 @@ Recorder history and private progress; it is not part of this model change.
    IDs as OCEA identifiers.
 2. **Serial matching:** preserve the source value; comparison may apply Unicode
    NFC and trim only outer whitespace for the canonical comparison value.
-   Preserve the raw source value separately and preserve case, punctuation,
-   internal whitespace, prefixes, and leading zeroes unless that source
-   documents another equivalence. Make comparisons case-insensitive only when
-   a source or manufacturer contract confirms that rule. Automatic matching
+   Preserve the raw source value separately in memory only for source-boundary
+   processing. Preserve case, punctuation, internal whitespace, prefixes, and
+   leading zeroes unless that source documents another equivalence. Persist
+   canonical text only if needed to reverify an already-confirmed binding after
+   restart. Make comparisons case-insensitive only when a source or manufacturer
+   contract confirms that rule. Automatic matching
    requires a present and valid OCEA `Device.id`, verified OCEA and
    `wmbusmeters` physical serial fields, a unique exact match, no conflicting
    manufacturer/model evidence, and no incompatible existing association.

@@ -364,7 +364,10 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   driver behavior, and transformations remain evidence gates before activation.
 - External reference IDs remain exact, source-scoped opaque values and are not
   normalized as serial numbers. A raw/canonical serial pair is used only for
-  verified physical serial comparison.
+  verified physical serial comparison. Raw serial text is temporary
+  source-boundary evidence and is never persisted; canonical text may be
+  persisted only when needed to reverify an already-confirmed binding after
+  restart. It is not an entity, statistic, or journal identifier.
 - Automatic association is the only association mechanism. It requires a valid
   OCEA `Device.id`, OCEA and verified MQTT physical serials that match exactly
   after approved normalization, compatible fluid, uniqueness in the relevant
@@ -380,6 +383,10 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   association candidate is durable until the binding has been confirmed.
   Once confirmed, `confirmed`, `temporarily_unverifiable`, and `invalidated`
   states survive restart; invalidated bindings remain terminal.
+- The same private persistence boundary may retain only the minimal validated
+  alert source/status state needed for deduplication and restart recovery. It
+  must not contain a permanent `AlertEvent` ledger, raw alert payloads, or a
+  duplicate of Home Assistant Recorder history.
 - A temporary collection anomaly or incomplete response does not invalidate a
   confirmed binding. A loss of apparent uniqueness causes invalidation only
   when sufficiently reliable and verified evidence establishes the

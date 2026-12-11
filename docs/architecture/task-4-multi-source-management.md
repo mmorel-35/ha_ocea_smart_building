@@ -56,8 +56,11 @@ must verify this condition and treat a device record without a present, valid
 `Device.id` as incomplete and unresolved. It must not fabricate an identifier
 from `Device.pdsId`, `Device.numeroSerie`, or the PDS ID.
 
-Keep both the raw source value and a canonical comparison value. The
-conservative canonicalization proposal is:
+Keep the raw source serial and canonical comparison serial distinct. The raw
+source text is temporary processing evidence and remains in memory only. The
+canonical text is reversible, is persisted only if needed to reverify an
+already-confirmed binding after restart, and is never an external identifier.
+The conservative canonicalization proposal is:
 
 1. Accept a serial only as a non-empty string; never parse it as a number.
 2. Apply Unicode NFC normalization and trim surrounding whitespace.
@@ -218,11 +221,13 @@ to repair or change a binding.
 - When OCEA is the reference source, an unmatched radio record does not create
   a `PhysicalMeter`, device, entity, or external-statistics series.
 - For the first implementation, do not persist unmatched radio records or
-  candidate associations. A bounded set of temporary in-memory facts may support
-  discovery and automatic matching while source data is being processed, but
-  it is never presented to the user and is never retained for later manual
-  reconciliation. There is no setup-screen radio-meter choice, no manual
-  confirmation, and no forced or corrected association.
+  candidate associations. Radio facts not associated with an automatic match
+  may be retained temporarily in memory only for discovery and automatic
+  reconciliation. They are never presented to the user. There is no setup
+  screen, configuration flow, or other mechanism for selecting, confirming,
+  correcting, or reconciling an association, and no confirmed association
+  candidate is persisted. Unassociated radio data creates no physical meter,
+  Home Assistant entity, or statistic.
 - Measurements from an `unestablished` binding remain source-attributed and
   inaccessible as a physical meter's selected Home Assistant state.
 - If another source is explicitly configured as the reference source, its
@@ -350,12 +355,21 @@ not auto-associate entities merely because Home Assistant registered them.
 
 ### Candidate eligibility
 
-Selection is evaluated independently for each
-`(meter_id, resource, quantity_kind)` and, for period consumption, for a
-comparable time interval. Freshness limits apply to current-state selection;
-historical queries compare observations for the requested interval without
-discarding them merely because that interval is old. A candidate is eligible
-only when:
+Candidate eligibility is scoped explicitly to avoid applying
+physical-association rules to historical import.
+
+**Historical import.** OCEA/PDS history and dwelling aggregates are discovered,
+fetched, and published under their own PDS or dwelling scope independently of
+any confirmed physical-meter association. The historical period requested by
+the importer takes precedence over the observation's age: an observation is
+not excluded merely because it is old. Each measurement retains its source
+provenance and scope. A later confirmed association does not retroactively
+reassign or reattribute historical observations.
+
+**Physical-meter current-state selection.** Selection is evaluated
+independently for each `(meter_id, resource, quantity_kind)` and, for period
+consumption, for a comparable time interval. A candidate observation is
+eligible for current-state selection only when:
 
 - its binding is exactly `confirmed` for the same physical meter;
 - bindings in `unestablished`, `temporarily_unverifiable`, or `invalidated`
@@ -367,6 +381,12 @@ only when:
 - its value and time fields pass domain validation; and
 - it meets the freshness/period-completeness rule for that source and
   measurement kind.
+
+The full compatibility, freshness, unit, quantity, period, source preference,
+and conflict rules in this section apply only to this current-state selection.
+Historical queries follow their requested-period rules instead. If no valid
+candidate remains, the physical meter's state is unknown/unavailable, never
+zero.
 
 An index is never substituted for period consumption, and an instantaneous
 rate is never substituted for an index or interval total. Do not interpolate,
@@ -507,8 +527,9 @@ raw MQTT payloads or OCEA responses.
    incomplete rather than manufacturing a substitute.
 2. Treat `wmbusmeters` as enrichment-only when OCEA supplies the inventory.
    Do not create entities, statistics, or an alternate inventory from unmatched
-   radio reports. Keep unmatched candidates in memory only for an active flow;
-   never persist raw payloads or serial values.
+   radio reports. Facts from an unmatched radio report may remain temporarily
+   in memory only for discovery and automatic matching; they are never presented
+   to the user and no candidate association or unconfirmed serial is persisted.
 3. Do not compare a PDS ID, OCEA `Device.id`, or MQTT driver ID directly with a
    serial number. Matching may be enabled only by exact comparison of verified
    `Device.numeroSerie` and the verified wmbusmeters JSON `id`, with a unique
@@ -552,6 +573,9 @@ remains unchanged.
   substitute identifier is fabricated.
 - [x] Automatic association rules and `unestablished`/unmatched behavior are
   explicit.
+- [x] OCEA/PDS and dwelling history import is independent of physical
+  association, while confirmed associations alone govern current physical-meter
+  state.
 - [x] No manual association or manual reconciliation is planned; only complete
   automatic evidence can establish a persistent association.
 - [x] OCEA-reference and independent-reference scenarios are covered.

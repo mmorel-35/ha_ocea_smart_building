@@ -40,7 +40,7 @@ C4Component
     Component(sourcePorts, "Source ports", "Python protocols", "Expose pull-source and observation-ingestion contracts")
     Component(oceaAdapter, "OCEA adapter", "Existing OCEA client and typed models", "Fetches OCEA data and maps validated responses to source observations")
     Component(registryPort, "Identity registry port", "Python protocol", "Loads and saves stable meter, channel, and source-reference identities")
-    Component(storeAdapter, "Identity persistence", "Home Assistant Store", "Persists identity mappings without credentials or raw payloads")
+    Component(storeAdapter, "Private persistence", "Home Assistant Store", "Persists identity/association mappings and minimal alert recovery state without credentials or raw payloads")
     Component(coordinator, "HA coordinator", "DataUpdateCoordinator", "Publishes current meter and dwelling snapshots to entity platforms")
     Component(history, "History adapter", "Recorder external statistics", "Backfills dated meter and dwelling measurements into compatible statistics")
     Component(entities, "Entity platforms", "Home Assistant entities", "Expose selected meter/dwelling measurements and alert state with stable entity identities")
@@ -85,7 +85,7 @@ and Recorder calls in their adapters.
 | Domain core | Task 2 entities, source scopes, measurement channels, value validation, measurement semantics, and explicit association state | Home Assistant imports, HTTP, config entries, MQTT topics, Recorder, credentials, or source payloads |
 | Application services | Orchestrating discovery/ingestion, resolving source references to domain scopes, requesting identity persistence, selecting observations, and producing meter/dwelling snapshots | Network calls, Home Assistant lifecycle, OCEA field names, MQTT JSON parsing, or entity state |
 | Source adapters | OCEA authentication/API calls and response mapping; any later source adapter chosen for `wmbusmeters` | Assigning an uncertain physical identity or deciding a global source priority |
-| Persistence adapter | Stable meter/channel identity mappings and the complete persisted lifecycle of associations that have been confirmed: `confirmed`, `temporarily_unverifiable`, and `invalidated`, including terminal invalidation after restart | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, or persistent candidates for references that have never been confirmed |
+| Persistence adapter | Stable meter/channel identity mappings; the complete persisted lifecycle of associations already confirmed: `confirmed`, `temporarily_unverifiable`, and `invalidated`, including terminal invalidation after restart; and the minimal technical alert state needed for idempotent deduplication and recovery after restart | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, permanent `AlertEvent` ledgers, raw alert payloads, or persistent candidates for references that have never been confirmed |
 | Home Assistant runtime | Config flow, entry/subentry lifecycle, async scheduling, `DataUpdateCoordinator`, platforms, diagnostics, and unload cleanup | Source-neutral business rules or implicit meter merges |
 | History/Recorder adapter | Historical OCEA backfill/corrections, dwelling aggregates, Recorder API calls, and compatible statistic series | Defining physical meter/channel identity or combining incompatible measurement series |
 
@@ -105,6 +105,13 @@ and Recorder calls in their adapters.
   opaque identities, not normalized serial numbers. A physical serial has
   separate raw and canonical values, and canonicalization is used only for
   verified physical serial comparison.
+- Raw serial text is temporary processing evidence at the source boundary and
+  remains in memory only. Canonical serial text is the reversible
+  representation used for exact comparisons and may be persisted only when it
+  is necessary to reverify a binding already confirmed after restart. It is
+  never a substitute for the external reference and its scope. Neither raw nor
+  canonical serial text becomes an entity identifier, statistic identifier,
+  registry key, or log identifier.
 - Raw serial text and raw source payloads are processing data, not durable
   association evidence. They may exist only as long as needed in memory or at
   the validated source boundary. Candidate matching and candidate selection
@@ -134,6 +141,12 @@ and Recorder calls in their adapters.
   Fluid validates correspondence but never identifies a meter by itself.
   Unestablished observations remain available through their source references
   without being assigned to a physical meter or exposed as dwelling entities.
+- The persistence adapter also stores the smallest technical alert state
+  necessary for idempotent deduplication and restart recovery, under the same
+  persistence boundary and without creating a distinct alert store. This is not
+  a permanent alert or event repository: it must not retain an `AlertEvent`
+  ledger, raw payloads, or a duplicate of the historical event/state data owned
+  by Home Assistant Recorder.
 - Associations use a lifecycle state of `unestablished`, `confirmed`,
   `temporarily_unverifiable`, or `invalidated`. A `SourceReference` may exist
   and preserve provenance in `unestablished` state without creating or persisting
@@ -376,8 +389,10 @@ task 8.
 3. **Persist identity explicitly.** Add a private registry adapter for stable
    `meter_id`, necessary `channel_id` values, source references, and
    automatically established associations with their lifecycle state. Do not
-   persist unresolved candidates or add a manual reconciliation path. Map OCEA
-   PDS references without assuming that a PDS is a meter.
+   persist unresolved candidates or add a manual reconciliation path. Persist
+   only the minimal technical alert recovery state allowed by task 6 in this
+   same private adapter; do not add an alert ledger or raw-payload store. Map
+   OCEA PDS references without assuming that a PDS is a meter.
 4. **Adapt OCEA incrementally.** Wrap the current client and validated models
    behind the source adapter. Preserve B2C request, cookie, PKCE, redirect, and
    User-Agent behavior; do not replace the authentication flow as part of this
