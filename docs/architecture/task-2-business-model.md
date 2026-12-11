@@ -31,6 +31,20 @@ Three identities must remain distinct:
    actual scope, kept as an opaque string, and never silently coerced or
    normalized.
 
+An external reference and a physical serial are different properties. A
+single raw value may populate both properties only when the source contract
+demonstrates that equivalence; it must not be assumed merely because the
+values happen to be equal. `external_reference_id` always preserves the exact
+source value and scope. A physical serial additionally keeps a raw source value
+and a canonical value used only for verified comparison.
+
+Association may be automatic or manual. Automatic association is an
+evidence-derived decision and requires every automatic-association gate.
+Manual association is an explicit user decision: it must persist the source
+provenance and association decision, must not claim that an unverified physical
+identity is confirmed, and must surface later contradictions. It does not
+silently merge or reassign a meter.
+
 Associations from source objects to domain objects are explicit. A
 `SourceReference` may remain unassociated while its target is unknown or
 ambiguous; its observations remain attributed to that source object in the
@@ -87,6 +101,13 @@ required by the schema, so do not fabricate one when absent.
 - A `SourceReference` belongs to exactly one `DataSource` and identifies one
   source-side object. Its scope is the scope the source actually reports; a
   dwelling aggregate must not be forced into a meter-scoped reference.
+- A `SourceReference` stores `external_reference_id` exactly as published or
+  returned by the source, together with `source_id` and scope. It does not
+  normalize this opaque identifier, derive it from another field, or infer
+  that it is a physical serial.
+- A verified physical serial may be stored as raw source text plus a canonical
+  comparison text. Normalization rules are not applied to external references,
+  PDS IDs, MQTT topics, `meter`, `name`, or other opaque identifiers.
 - A source reference may be associated with a `Dwelling`, `PhysicalMeter`, or
   `MeasurementChannel` only when the mapping is justified. Association status
   (`unresolved`, `ambiguous`, or `confirmed`) applies when such a mapping is
@@ -289,9 +310,12 @@ These are illustrative mappings, not claims about unobserved payloads.
   decoding-driver name, `name` is the configured display name, and `id` is
   the driver-published meter identifier. `id` is a candidate physical serial
   only after the deployed driver and payload prove that semantics.
-- Store the exact source-side identifier as `external_reference_id`, scoped by
-  the source instance and source-object scope. Do not assume this identifier
-  is a manufacturer serial number.
+- Store the exact source-side JSON `id` as `external_reference_id`, scoped by
+  the source instance and source-object scope. It is never normalized as a
+  serial or inferred to be a manufacturer serial number.
+- Only after the deployed driver and payload confirm that JSON `id` represents
+  the physical serial, may the adapter also expose a raw physical serial and
+  a canonical comparison value for that source fact.
 - The target OCEA/wmbusmeters junction is
   `Device.numeroSerie` ↔ `wmbusmeters JSON.id`, only after both values are
   present, valid, and driver/payload verified. Do not compare `Device.id`,
@@ -398,15 +422,26 @@ Recorder history and private progress; it is not part of this model change.
    Never derive a physical `meter_id` from a serial number or expose internal
    IDs as OCEA identifiers.
 2. **Serial matching:** preserve the source value; comparison may apply Unicode
-   NFC and trim outer whitespace, but must preserve case, punctuation, and
-   leading zeroes unless that source documents other equivalences. Automatic
-   matching requires a present and valid OCEA `Device.id`, verified OCEA and
+   NFC and trim only outer whitespace for the canonical comparison value.
+   Preserve the raw source value separately and preserve case, punctuation,
+   internal whitespace, prefixes, and leading zeroes unless that source
+   documents another equivalence. Make comparisons case-insensitive only when
+   a source or manufacturer contract confirms that rule. Automatic matching
+   requires a present and valid OCEA `Device.id`, verified OCEA and
    `wmbusmeters` physical serial fields, a unique exact match, no conflicting
    manufacturer/model evidence, and no incompatible existing association.
    **Evidence gate:** the deployed `wmbusmeters` driver and its serial-field
    semantics are not in this repo, so automatic OCEA/MQTT matching stays
    disabled until verified. The current OpenAPI omission of `Device.id` is
    likewise handled as incomplete target data, not as an inferred identifier.
+   External reference IDs are not subject to serial normalization. Keep them
+   exact and separate from raw/canonical physical serial properties.
+   Manual association remains a separate explicit-user action and is not
+   enabled by a serial match alone. A missing or invalid OCEA `Device.id`
+   blocks automatic association, but this document introduces no additional
+   rule that prohibits a manual association; it may be offered only with
+   transparent source provenance and an explicit indication that unverified
+   identity was not promoted.
 3. **Source instances:** one OCEA source instance belongs to the account
    config entry and serves all dwelling subentries. One MQTT source instance
    represents one configured producer deployment/topic namespace; separate

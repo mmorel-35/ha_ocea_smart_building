@@ -352,6 +352,13 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   after the deployed driver's semantics are verified; `meter` is the decoder
   name and `name` is a configured display name. Real topics, payload fields,
   driver behavior, and transformations remain evidence gates before activation.
+- External reference IDs remain exact, source-scoped opaque values and are not
+  normalized as serial numbers. A raw/canonical serial pair is used only for
+  verified physical serial comparison.
+- Automatic association is evidence-gated and requires a valid OCEA `Device.id`;
+  manual association is a distinct explicit-user decision that preserves
+  provenance and unverified-identity status. A missing or invalid `Device.id`
+  blocks only automatic association.
 - A dwelling subentry owns its coordinator, entities and history cache. Removing
   one subentry must not remove another dwelling's cache or Recorder statistics.
 - PDS discovery is cached for the lifetime of the loaded entry. Reload the

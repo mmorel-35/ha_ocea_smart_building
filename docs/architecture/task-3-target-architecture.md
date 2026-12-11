@@ -101,11 +101,20 @@ and Recorder calls in their adapters.
   for association only after deployed-driver verification. wmbusmeters `meter`
   is the driver name and `name` is the configured display name; neither is a
   physical identifier.
+- External references retain their exact source value and scope. They are
+  opaque identities, not normalized serial numbers. A physical serial has
+  separate raw and canonical values, and canonicalization is used only for
+  verified physical serial comparison.
 - The target association key is OCEA `Device.numeroSerie` compared with the
   verified wmbusmeters JSON `id`. `Device.id`, `Device.pdsId`, PDS IDs, MQTT
   topic segments, `meter`, and `name` must not be used as the junction key.
   `Device.id` remains mandatory for automatic-association candidate eligibility
   even though the OpenAPI schema may omit or leave it uncertain.
+- A missing or invalid `Device.id` blocks automatic association but is not
+  documented here as a reason to prohibit an explicit manual association.
+  Manual association remains user-decided and must persist both source
+  provenance and the manual status; it must not claim an unverified physical
+  identity and must surface later contradictions.
 - The source adapter reports the external identifier, its actual scope, and
   facts it can verify. The application resolves it to a dwelling, meter, or
   channel when justified; otherwise it retains an unresolved source reference.

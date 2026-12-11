@@ -35,6 +35,7 @@ history handling, not multi-source meter identity or association.
 | OCEA `Device.id` | Opaque external reference for a returned OCEA device record, when present; stability across replacement is unknown | Retain as a source reference; do not compare with a radio ID or serial |
 | OCEA `Device.pdsId` | Reference from a returned device record to an OCEA measurement point | Not a serial or radio identifier; no one-to-one PDS/device relationship is assumed |
 | OCEA `Device.numeroSerie` | Optional, nullable serial number of the physical device | Compare only with a verified wmbusmeters physical serial |
+| `external_reference_id` | Exact opaque source-side object identifier with its `source_id` and scope | Preserve verbatim; never normalize or derive it as a serial |
 | wmbusmeters JSON `id` | Driver-published meter identifier in the decoded MQTT payload | Candidate for the physical serial only after the deployed driver and real payload prove that semantics |
 | wmbusmeters `meter` | Decoding-driver name | Not a meter identity or serial |
 | wmbusmeters `name` | Display name configured in wmbusmeters | Not a physical identity or serial |
@@ -78,6 +79,14 @@ segment, or display name is the physical serial number. The actual
 `wmbusmeters` configuration and payload are not present in this repository;
 the MQTT adapter must identify and validate the serial field for each supported
 driver before matching.
+
+External references are handled differently: `external_reference_id` retains
+the exact value returned or published by the source, including case,
+punctuation, and whitespace. It is never NFC-normalized or canonicalized as a
+serial, and it is never derived from a topic segment, `meter`, `name`, PDS ID,
+or any other field. The serial value is a separate property that may exist
+alongside it only when the source contract proves that the same raw value
+represents a physical serial.
 
 ## Discovery scope and association
 
@@ -147,6 +156,31 @@ meter may have bindings from several sources. These association rules do not
 establish a cardinality between OCEA PDS records and device records. A future
 manual association can confirm or correct a link, but it must be explicit,
 persisted, and surfaced when later source facts contradict it.
+
+### Manual association rule
+
+A manual association is a separate decision made explicitly by the user. It
+must:
+
+- result from a visible, explicit user action;
+- persist the association and identify it as manual;
+- preserve the provenance and exact external reference of both sources;
+- distinguish an external-reference link from a confirmed physical-identity
+  match;
+- not present an identity as physically verified when the source contract or
+  real payload does not support that claim; and
+- surface later contradictions and require another explicit correction.
+
+Manual association is not inferred from a serial match, manufacturer/model
+agreement, name, location, radio strength, fluid, or readings alone. It must
+never silently merge or reassign a confirmed meter.
+
+A missing or invalid OCEA `Device.id` blocks only automatic association. It
+does not, by itself, prohibit a manual association under the rules above:
+the absence or invalidity of the external OCEA record reference must remain
+visible and must not be converted into a substitute physical identity.
+Automatic association never consumes or replaces a manual decision without
+an explicit reconciliation policy.
 
 ### Unmatched and non-OCEA records
 
@@ -409,8 +443,11 @@ disable unrelated meters or sources.
    serial number. Matching may be enabled only by exact comparison of verified
    `Device.numeroSerie` and the verified wmbusmeters JSON `id`, with a unique
    match and no known manufacturer/model contradiction. Until the deployed
-   driver contract and real payload are checked, automatic and manual matching
-   are out of scope.
+   driver contract and real payload are checked, neither an automatic match nor
+   a manual match may treat JSON `id` as a verified physical serial. Manual
+   association may remain a future explicit-user decision for an
+   external-reference link, but it must not claim verified physical identity
+   until the applicable source contract is demonstrated.
 4. Evaluate source selection independently for each meter, resource, quantity
    kind, and comparable time interval. Require valid values, known compatible
    units, freshness, and verified quality. Prefer the configured per-kind
@@ -443,6 +480,9 @@ remains unchanged.
   substitute identifier is fabricated.
 - [x] Automatic association rules and ambiguous/unmatched behavior are
   explicit.
+- [x] Manual association is explicit and persisted, preserves source provenance,
+  does not promote unverified identity, and does not silently merge or reassign
+  meters.
 - [x] OCEA-reference and independent-reference scenarios are covered.
 - [x] Selection is defined per resource and quantity kind with availability,
   freshness, quality, and reliability considered.
