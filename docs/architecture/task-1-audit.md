@@ -110,10 +110,16 @@ statistic IDs also depend on `fluid_key`; both are compatibility boundaries.
 PR #35 changes water keys from `cold_water`/`hot_water` to `water`/`warm_water`.
 If merged, this changes generated statistic IDs for existing water series. The
 PR updates code and tests but does not add a Recorder statistic-ID migration.
-Before adopting it, preserve the old keys or decide how to migrate the
-statistics; otherwise the prior and new Recorder series remain separate.
-Legacy consumption-sensor Recorder history is also not migrated into the
-external statistics.
+The project owner's intended target is for each meter-level external statistic
+ID to depend on the meter identifier alone, without the dwelling `local_id` or
+fluid key. Fluid still determines measurement metadata such as units, and
+dwelling aggregate statistics remain separate per fluid. Reaching this target
+requires an explicit migration plan for existing Recorder IDs and the private
+history progress keyed by statistic ID; otherwise old series remain separate
+and cached progress may no longer match. The exact stable meter identifier
+(current OCEA PDS ID or a future source-independent domain ID) must be settled
+before implementation. Legacy consumption-sensor Recorder history is also not
+migrated into the external statistics.
 
 The API inventory also discovers account-level threshold-alert endpoints and
 dwelling current/completed-alert endpoints
@@ -207,10 +213,12 @@ absent from this branch and the quality-scale status remains `todo`.
 
 ## Prioritized recommendations for task 2
 
-1. **Freeze compatibility boundaries.** Decide whether entity and Recorder
-   statistic IDs must remain unchanged. Resolve PR #35's `fluid_key` change
-   before treating it as a harmless terminology update; any ID change needs a
-   migration or an explicit decision to start separate statistic series.
+1. **Define statistics identity and migration.** The intended meter-level
+   statistic ID uses only a stable meter identifier, not dwelling `local_id` or
+   fluid; keep dwelling aggregates fluid-scoped. Preserve or explicitly migrate
+   existing Recorder series and private progress. Resolve PR #35's `fluid_key`
+   change in that context rather than treating it as a harmless terminology
+   update. Keep entity unique IDs as a separate compatibility decision.
 2. **Separate physical identity from source identity.** Define a source-neutral
    meter identity and explicit OCEA-PDS and MQTT-source identifiers, plus
    evidence-based association and duplicate/conflict rules. Do not assume an

@@ -276,6 +276,29 @@ The existing OCEA API models should continue to reflect the wire contract. A
 future architecture task can decide where normalization belongs and how to
 introduce the domain types without changing established behavior.
 
+## Home Assistant external statistic identity
+
+The current OCEA history code builds meter statistic IDs from a hash of
+`local_id` plus the PDS identifier, then appends the fluid key. The intended
+target is one meter-level statistic identity based only on the stable meter
+identifier: omit both `local_id` and the fluid key. Fluid remains measurement
+metadata (including unit class and unit of measurement), not part of the
+meter's identity. This is a semantic identity requirement; the generated ID
+may remain an opaque or hashed string rather than exposing the identifier.
+
+This target applies to per-meter statistics, not dwelling aggregates, which
+remain separate per fluid. The existing Recorder series and the private
+history progress keyed by statistic ID need an explicit migration plan; simply
+changing the generated ID would leave the old series behind and may detach
+stored progress. The migration must preserve historical readings and avoid
+merging incomparable quantities.
+
+The proposed domain model distinguishes its source-independent `meter_id`
+from an OCEA PDS ID. Current OCEA code uses the PDS identifier, so implementation
+must decide which stable meter identifier seeds the target statistic ID and how
+existing hashed IDs map to it. Do not silently treat a PDS ID as a future
+cross-source physical identity.
+
 ## Open decisions
 
 1. Should internal IDs be UUIDs persisted by the integration, or come from a
@@ -306,6 +329,12 @@ introduce the domain types without changing established behavior.
 10. Should the domain types live in the integration or in a separately
    maintained library? Resolve this in the architecture task before adding
    domain logic, keeping the Home Assistant integration a thin wrapper.
+11. Which stable meter identifier will seed the per-meter external statistic
+    ID, and how will Recorder history and private synchronization progress be
+    migrated from the current dwelling/PDS/fluid-based identity? If one
+    physical meter can have independent channels or resources, should a
+    channel identifier be part of the statistic identity to prevent combining
+    incompatible series?
 
 ## Task 2 acceptance checklist
 
