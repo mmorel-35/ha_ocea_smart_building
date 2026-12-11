@@ -217,19 +217,38 @@ to repair or change a binding.
 
 - When OCEA is the reference source, an unmatched radio record does not create
   a `PhysicalMeter`, device, entity, or external-statistics series.
-- For the first implementation, do not persist unmatched radio records. A
-  bounded in-memory candidate may be used during an active setup flow, but
-  never keep raw MQTT payloads or serials for later reconciliation.
+- For the first implementation, do not persist unmatched radio records or
+  candidate associations. A bounded set of temporary in-memory facts may support
+  discovery and automatic matching while source data is being processed, but
+  it is never presented to the user and is never retained for later manual
+  reconciliation. There is no setup-screen radio-meter choice, no manual
+  confirmation, and no forced or corrected association.
 - Measurements from an `unestablished` binding remain source-attributed and
   inaccessible as a physical meter's selected Home Assistant state.
 - If another source is explicitly configured as the reference source, its
   verified records may create source-bound physical meters only in a later,
-  explicitly designed source-setup flow. The initial implementation remains
+  explicitly designed source discovery flow. That does not authorize candidate
+  selection or manual reconciliation. The initial implementation remains
   OCEA-reference-only and does not create an inventory from radio traffic.
 - When a reference source is removed or unavailable, do not delete confirmed
   meters or bindings just because discovery is temporarily incomplete. Move
   a previously confirmed binding to `temporarily_unverifiable`, not
   `invalidated`, until direct contradiction is observed.
+
+### OCEA/PDS history and current-state observations
+
+OCEA PDS and dwelling history does not depend on a confirmed physical-meter
+association. The history worker continues to import validated PDS and dwelling
+statistics independently of the meter-identity registry. Existing statistic
+IDs, units, and series semantics remain unchanged.
+
+Only a source observation attached to a `confirmed` source-reference/meter or
+channel binding may be considered for the physical meter's current state.
+Observations attached to `unestablished`, `temporarily_unverifiable`, or
+`invalidated` bindings are excluded. If a binding is confirmed later, the
+integration must not retroactively reassign or reinterpret observations that
+were already collected. Every observation keeps its source reference and
+source scope as provenance.
 
 ## Alternative assessed: existing Home Assistant entities as a source
 
@@ -508,8 +527,9 @@ raw MQTT payloads or OCEA responses.
 6. If an MQTT adapter is implemented, use one direct subscription path through
    Home Assistant's native MQTT API. Do not also ingest the same producer's
    Discovery entities. Register unsubscribe callbacks on entry unload. A
-   future independent reference source requires its own setup flow and
-   explicit scope policy.
+   future independent reference source requires its own source discovery setup
+   and explicit scope policy. It must not add a screen for selecting or
+   confirming a meter association.
 
 The only implementation evidence gate is the actual non-sensitive deployment
 contract for `wmbusmeters`: configured topics, payload fields, serial

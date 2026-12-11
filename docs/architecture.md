@@ -196,6 +196,16 @@ estimate-derived binary leak indication, not OCEA alert records. Each history
 manager imports dated water and CETC PDS readings and separate dwelling water
 and CETC readings as external statistics across the validated occupation
 periods.
+
+For the source-independent target model, OCEA/PDS history remains independent
+of physical meter association: dwelling/PDS observations can be imported and
+retained even when no radio or physical-meter binding is confirmed. Only a
+`confirmed` source-to-meter or source-to-channel association allows a source
+observation to contribute to a physical meter's current state. Historical
+observations keep their original source provenance and are never reattributed
+retroactively. Association is exclusively automatic; the setup flow and the
+target domain provide no manual meter choice, validation, correction, forcing,
+or reconciliation mechanism.
 A v1 upgrade does not recreate the former consumption sensors or migrate their
 Recorder history into the external statistics; existing Recorder data is not
 explicitly deleted. Dashboards and automations using those sensors need updating.

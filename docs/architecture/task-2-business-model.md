@@ -65,6 +65,24 @@ physical meter's identity. Both remain source-scoped references in this
 generic model, even though the project knows them to be unique within OCEA.
 PDS identifiers, including `pdsId`, are opaque strings.
 
+### OCEA/PDS history independent of physical association
+
+The OCEA/PDS history is independent of whether OCEA's source reference is
+associated with a physical meter. It can be discovered, fetched, and retained
+from the dwelling/PDS scope without a confirmed meter binding. A PDS
+association to a physical meter is therefore neither a prerequisite nor a
+condition for importing OCEA statistics; it does not change the established
+statistic IDs, units, or semantics for existing Recorder series.
+
+Association eligibility affects only the use of observations for the current
+physical-meter state. An observation can feed that state only when its source
+reference has a `confirmed` association to the relevant meter or channel.
+Source references in `unestablished`, `temporarily_unverifiable`, or
+`invalidated` states must not contribute a selected current value. A later
+confirmation must never reassign an earlier observation; measurements keep
+their original source reference and scope. Historical attribution and
+future current-state eligibility are separate decisions.
+
 ### OCEA API identity mapping
 
 The API describes three distinct concepts:
@@ -176,6 +194,18 @@ deleted or reassigned by an association lifecycle change.
 - A verified physical serial may be stored as raw source text plus a canonical
   comparison text. Normalization rules are not applied to external references,
   PDS IDs, MQTT topics, `meter`, `name`, or other opaque identifiers.
+- A source-provided serial number has three representations for design
+  purposes: its exact raw text is temporary evidence used at the source
+  boundary; its canonical text is the approved representation for exact
+  comparisons; and only the smallest persisted representation needed to
+  reverify and invalidate a confirmed binding is association proof.
+  Raw serial text is not required after automatic verification. A canonical
+  text may be persisted only when it is needed for the subsequent verification
+  cycle and is not a replacement for the source reference and its scope.
+  Cryptographic digests are not selected by this model unless an implementation
+  proves that the digest is collision-controlled and supports exact equality
+  checks and later contradiction detection. A digest without that proof must not
+  be treated as sufficient evidence.
 - A source reference may be associated with a `Dwelling`, `PhysicalMeter`, or
   `MeasurementChannel` only when the mapping is justified. Association state
   is one of `unestablished`, `confirmed`, `temporarily_unverifiable`, or
@@ -488,7 +518,9 @@ Recorder history and private progress; it is not part of this model change.
 1. **Internal identity:** assign opaque UUIDs to confirmed domain dwellings,
    meters, and independent channels, and persist the registry across reloads.
    Generate a source-reference lookup key from the source-instance ID, scope,
-   and exact external identifier; store only its digest in the registry.
+   and exact external identifier. Retain the exact external identifier and scope
+   in the reference record; if an implementation uses an internal key or digest
+   for storage indexing, it must preserve these values and avoid collisions.
    Never derive a physical `meter_id` from a serial number or expose internal
    IDs as OCEA identifiers.
 2. **Serial matching:** preserve the source value; comparison may apply Unicode

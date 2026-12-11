@@ -113,6 +113,30 @@ Persist only the validated source identity/status needed for idempotent
 recovery across restarts. Do not retain a separate permanent `AlertEvent`
 ledger; Home Assistant Recorder provides user-facing entity/event history.
 
+### Persistence responsibility
+
+The existing private identity persistence adapter is also the responsible
+component for the small technical recovery state of alerts; no new storage
+mechanism or permanent alert repository is introduced. The application loads
+and saves this state through the same persistence boundary used for stable
+identities and confirmed associations. This ownership keeps alert recovery
+consistent with the other private architectural persistence.
+
+The persisted alert recovery state is limited to validated information needed
+to recognize and deduplicate a known source report across restart, such as the
+`source_id`, source-scoped alert or event identity when verified, source scope,
+normalized status useful for replay, and the last validated observation
+timestamp or fingerprint fields already defined by this document. It must not
+contain raw authenticated payloads, credential data, resident/dwelling details
+used only for presentation, or a permanent copy of `AlertEvent`.
+
+Home Assistant Recorder remains responsible for user-visible entity and event
+history. The private store prevents repeated lifecycle transitions after a
+restart; it does not duplicate or replace Recorder history. Alert payload
+details, descriptions, measurements, and event ledgers remain outside this
+technical persistence unless later evidence and a documented need justify a
+separate minimum field.
+
 The model must distinguish:
 
 - **Occurrence time** supplied by a source from **observation time** when the

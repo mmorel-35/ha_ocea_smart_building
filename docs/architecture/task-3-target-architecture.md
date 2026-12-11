@@ -105,6 +105,15 @@ and Recorder calls in their adapters.
   opaque identities, not normalized serial numbers. A physical serial has
   separate raw and canonical values, and canonicalization is used only for
   verified physical serial comparison.
+- Raw serial text and raw source payloads are processing data, not durable
+  association evidence. They may exist only as long as needed in memory or at
+  the validated source boundary. Candidate matching and candidate selection
+  are internal application operations; they never create a setup screen,
+  manual validation step, correction control, or reconciliation workflow.
+- Only a binding that satisfies every automatic gate becomes persistent.
+  `unestablished` candidates may exist temporarily in memory for discovery or
+  ingestion, but they are not association candidates for user selection and
+  they must not be saved to the private registry.
 - The target association key is OCEA `Device.numeroSerie` compared with the
   verified wmbusmeters JSON `id`. `Device.id`, `Device.pdsId`, PDS IDs, MQTT
   topic segments, `meter`, and `name` must not be used as the junction key.
@@ -137,6 +146,11 @@ and Recorder calls in their adapters.
   compatible observation backs a Home Assistant value. It is an interface,
   not a hard-coded rule that OCEA always wins. Task 4 defines the actual
   multi-source policy.
+- The policy may select only observations whose source reference is in
+  `confirmed` association state for the target meter or channel. `unestablished`,
+  `temporarily_unverifiable`, and `invalidated` observations stay attributed to
+  their source scope and cannot enter a physical-meter snapshot. A confirmed
+  association later in time never reattributes earlier observations.
 - The source adapter maps known source semantics; the domain validates the
   normalized meaning, units, and time shape. Unknown or invalid source fields
   are rejected or retained as source-side facts, never guessed into domain
@@ -222,11 +236,30 @@ identity is a migration contract, not part of a source adapter.
   source-verified serial presence and compatibility, fluid compatibility,
   manufacturer/model agreement or contradiction, uniqueness scope, and
   `Device.id`/PDS/MQTT reference scope where appropriate.
+- Define the evidence representations separately. The exact raw serial text is
+  source-boundary processing data and should remain in memory only. The
+  canonical serial text is the approved reversible comparison representation
+  used to apply the already-defined normalization and exact-match rules. Persist
+  that canonical text only if it is required to reverify the binding after
+  restart; do not persist it merely because a candidate exists. The external
+  opaque reference and its `source_id`/scope remain proof fields, not serial
+  substitutes. Temporary decoded MQTT facts, unmatched names, payload details,
+  and failed-match diagnostics remain memory-only unless they belong to a
+  persisted binding's sanitized lifecycle evidence.
+- This minimal proof allows restart verification by comparing new verified
+  source facts with the persisted source refs, canonical serial evidence,
+  compatible fluid and corroborating facts. An exact change in canonical serial
+  or incompatible verified evidence can therefore establish contradiction;
+  loss, ambiguity, or unavailability alone does not. A cryptographic hash is not
+  currently selected as proof: it does not by itself establish the required
+  exact source semantics and must not be used as an arbitrary replacement for
+  canonical evidence unless a future implementation verifies collision bounds
+  and exact equality/change behavior.
 - Do not persist raw MQTT payloads, raw OCEA responses, credentials, tokens,
   dwelling identifiers as diagnostic text, or unnecessary serial values.
-  Physical serial evidence may use only the smallest source-specific digest or
-  already-defined canonical comparison representation needed to evaluate the
-  association and must not become an external entity or log identifier.
+  If no canonical comparison representation is required to preserve the
+  association invariant, persist none. Neither raw nor canonical serial evidence
+  becomes an external entity identifier or log identifier.
 - Persisted invalidation is binding-specific and terminal. It must record enough
   provenance to prevent automatic revival or reassignment, but must not rewrite
   historical measurements or existing Recorder statistics.
