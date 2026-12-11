@@ -175,8 +175,9 @@ deleted or reassigned by an association lifecycle change.
 | `DataSource` | Represents one configured producer instance and how it delivers data. | `source_id`; `producer` (for example OCEA or `wmbusmeters`); `transport` (for example HTTPS or MQTT); optional non-secret display/configuration reference |
 | `SourceReference` (source binding) | Identifies a source-side object at its actual scope and optionally associates it with a domain object. | `source_reference_id`; `source_id`; opaque `external_reference_id`; `scope` (`account`, `dwelling`, `measurement_point`, `meter`, or `channel`); optional `dwelling_id`, `meter_id`, or `channel_id`; optional association lifecycle state |
 | `Measurement` | Represents one normalized observation with its meaning, units, time, and provenance; this is a logical model, not a persistence promise. | `measurement_id`; `source_reference_id`; `resource`; `quantity_kind`; `value`; `unit`; event time or period; optional source record ID and quality |
-| `Alert` | Represents an alert reported by a source, without defining how alerts are triggered. | `alert_id`; `source_id`; optional source alert ID, source reference, meter, or dwelling; category; severity; state; source timestamps |
-| `AlertEvent` | Records a known change in an alert's lifecycle. | `alert_event_id`; `alert_id`; event type/state; timestamp; optional source event ID |
+| `Alert` | Represents one canonical business incident, potentially supported by observations from one or more sources. It does not own a source identity. | `alert_id`; optional `meter_id`, `source_reference_id`, `dwelling_id`; normalized `category`; optional `severity`; lifecycle `status`; `first_seen_at`; optional `occurred_at`, `resolved_at`; acknowledgement metadata; safe description/details |
+| `AlertObservation` | Represents one report or snapshot made by a configured source about an alert. | `observation_id`; `alert_id`; `source_id`; optional source alert/event ID; source scope; source category/level/status; optional source acknowledgement status; source start/end times; `first_seen_at`, `last_seen_at`; sanitized source facts |
+| `AlertEvent` | Records a meaningful change in the canonical alert's lifecycle. | `alert_event_id`; `alert_id`; event type; `occurred_at`; `observed_at`; optional originating observation or local actor type |
 
 ### Object rules
 
@@ -252,10 +253,18 @@ deleted or reassigned by an association lifecycle change.
   can be designed separately.
 - A dwelling may also have source-reported aggregate measurements that do not
   belong to any of its individual meters. Preserve those at dwelling scope.
-- An `Alert` must retain its reporting `DataSource`. Meter, source-reference, and
-  dwelling associations are optional because a source may report an alert
-  without identifying a specific meter. `AlertEvent` records only observed
-  lifecycle facts; it does not encode trigger or deduplication rules.
+- A canonical `Alert` is source-neutral and does not directly carry `source_id`
+  or `source_alert_id`. Its source identity and external identifiers belong to
+  `AlertObservation`. A canonical alert may be supported by several observations
+  from several sources.
+- An `AlertObservation` belongs to one `DataSource`, conserves the source scope
+  and `SourceReference` when available, and may optionally concern a `PhysicalMeter`
+  or `Dwelling`. `source_alert_id` and `source_event_id` are external identifiers
+  scoped to that observation's source.
+- An uncertain correlation must not merge two canonical alerts or discard an
+  observation. `AlertEvent` objects remain attached to the canonical alert and
+  record lifecycle changes or meaningful normalized-fact changes, not each poll.
+  They do not encode deduplication or correlation rules.
 
 ## Relationships
 
@@ -307,15 +316,35 @@ classDiagram
   }
   class Alert {
     +alert_id
-    +source_alert_id?
     +category
     +severity
-    +state
+    +status
+    +first_seen_at
+    +occurred_at?
+    +resolved_at?
+  }
+  class AlertObservation {
+    +observation_id
+    +alert_id
+    +source_id
+    +source_alert_id?
+    +source_event_id?
+    +source_scope
+    +source_category?
+    +source_level?
+    +source_status?
+    +source_reference_id?
+    +meter_id?
+    +dwelling_id?
+    +first_seen_at
+    +last_seen_at
   }
   class AlertEvent {
     +alert_event_id
+    +alert_id
     +event_type
     +occurred_at
+    +observed_at
   }
 
   Dwelling "0..1" -- "0..*" PhysicalMeter : current location
@@ -325,10 +354,11 @@ classDiagram
   SourceReference "0..*" -- "0..1" PhysicalMeter : may identify
   SourceReference "0..*" -- "0..1" MeasurementChannel : may identify
   SourceReference "1" -- "0..*" Measurement : provides
-  DataSource "1" -- "0..*" Alert : reports
-  SourceReference "0..1" -- "0..*" Alert : may identify
-  PhysicalMeter "0..1" -- "0..*" Alert : may concern
-  Dwelling "0..1" -- "0..*" Alert : may concern
+  DataSource "1" -- "0..*" AlertObservation : reports
+  SourceReference "0..1" -- "0..*" AlertObservation : may identify
+  PhysicalMeter "0..1" -- "0..*" AlertObservation : may concern
+  Dwelling "0..1" -- "0..*" AlertObservation : may concern
+  Alert "1" -- "1..*" AlertObservation : supported by
   Alert "1" -- "0..*" AlertEvent : lifecycle
 ```
 
@@ -494,9 +524,10 @@ The existing OCEA API models should continue to reflect the wire contract.
 Task 3 places source normalization in adapters and introduces domain types
 incrementally, without changing established behavior.
 
-The `Alert` and `AlertEvent` entries above are the initial concepts. Task 6
-refines this model with `AlertObservation` and is the detailed reference for
-the final alert model; these are not competing definitions.
+The `Alert`, `AlertObservation`, and `AlertEvent` entries form the harmonized
+source-neutral alert model. Task 6 remains the detailed reference for lifecycle
+policy, correlation, and deduplication; it does not change these object
+boundaries.
 
 ## Home Assistant external statistic identity
 
@@ -596,8 +627,11 @@ Recorder history and private progress; it is not part of this model change.
 
 ## Task 2 acceptance checklist
 
-- [x] Source-independent physical meter, source, measurement, alert, and
-  association concepts are documented.
+- [x] Source-independent physical meter, source, measurement, association,
+  canonical alert, alert observation, and lifecycle-event concepts are
+  documented.
+- [x] Canonical alerts carry no direct source identity or source-alert ID;
+  observations preserve source, scope, provenance, and optional links.
 - [x] Object responsibilities, essential attributes, and relationships are
   explicit.
 - [x] OCEA dwellings, measurement points, and device records have distinct

@@ -387,6 +387,19 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   alert source/status state needed for deduplication and restart recovery. It
   must not contain a permanent `AlertEvent` ledger, raw alert payloads, or a
   duplicate of Home Assistant Recorder history.
+- A canonical alert is not directly owned by a source: source identity,
+  `source_alert_id`, scope, and source facts belong to `AlertObservation`.
+  A canonical alert may correlate several observations, while uncertain
+  correlation keeps the observations separate and preserves their provenance.
+  Lifecycle changes remain attached to the canonical alert as `AlertEvent`
+  objects. This is a reference architecture summary; detailed lifecycle,
+  deduplication, and correlation rules remain in task 6.
+- The private persistence boundary owns only technical alert-recovery state:
+  the existing identity snapshot's load/save contract may include validated
+  `source_id`, source scope, verified source alert/event IDs, normalized status,
+  and the minimum timestamp or fingerprint needed for idempotent replay.
+  It is not an alert, observation, or event ledger. Home Assistant Recorder
+  remains responsible for visible entity and event history.
 - A temporary collection anomaly or incomplete response does not invalidate a
   confirmed binding. A loss of apparent uniqueness causes invalidation only
   when sufficiently reliable and verified evidence establishes the

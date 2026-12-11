@@ -118,9 +118,11 @@ ledger; Home Assistant Recorder provides user-facing entity/event history.
 The existing private identity persistence adapter is also the responsible
 component for the small technical recovery state of alerts; no new storage
 mechanism or permanent alert repository is introduced. The application loads
-and saves this state through the same persistence boundary used for stable
-identities and confirmed associations. This ownership keeps alert recovery
-consistent with the other private architectural persistence.
+and saves this state through the same `IdentityRegistry.load()` /
+`save(snapshot)` logical contract used for stable identities and confirmed
+associations. This is a complementary section of the private snapshot, not a
+separate store. This ownership keeps alert recovery consistent with the other
+private architectural persistence.
 
 The persisted alert recovery state is limited to validated information needed
 to recognize and deduplicate a known source report across restart, such as the
@@ -427,6 +429,8 @@ unimplemented.
   binary sensor is explicitly transitional and not a silent fallback.
 - [x] A source-independent alert, source-observation, and lifecycle-event model
   is defined.
+- [x] The private identity snapshot contract owns the minimal technical
+  alert-recovery state; a permanent alert or event ledger is excluded.
 - [x] New/active/resolved/acknowledged/archived behavior is documented, with
   acknowledgement separate from resolution.
 - [x] OCEA and future MQTT/local-rule normalization boundaries are explicit.

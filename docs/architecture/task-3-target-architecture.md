@@ -206,7 +206,7 @@ objects from task 2 and keep transport-specific shapes inside adapters.
 | `PullSource.discover()` | Application → OCEA adapter | Returns source references at their actual scopes and verified domain facts |
 | `PullSource.fetch_observations(reference, window)` | Application → OCEA adapter | Returns normalized observations with source provenance and explicit quantity/time semantics |
 | `ObservationIngestor.ingest(source_reference, observations)` | A selected push-source adapter → application | Resolves source scope, applies domain validation, persists identity changes, and emits an updated snapshot |
-| `IdentityRegistry.load()` / `save(snapshot)` | Application → persistence adapter | Reads/writes stable meter/channel identities and source references/associations |
+| `IdentityRegistry.load()` / `save(snapshot)` | Application → persistence adapter | Loads/saves one private snapshot containing stable meter/channel identities, source references/associations, and the minimal validated technical alert-recovery state |
 | `MeterQuery.snapshot(scope)` | HA coordinator → application | Returns a read-only, source-neutral current snapshot suitable for HA projection |
 | `HistoricalMeasurementQuery.fetch(source_reference, window)` | History worker → application/source port | Retrieves normalized dated measurements for the reference's actual scope (meter/PDS, dwelling, or a supported account) for backfill/correction; it does not rely on the current snapshot |
 | `MeasurementSelectionPolicy.select(candidates, resource, quantity_kind)` | Application service → policy | Selects only semantically compatible observations; concrete policy is specified in task 4 |
@@ -285,10 +285,24 @@ identity is a migration contract, not part of a source adapter.
   general-purpose measurement database without a demonstrated requirement.
 - Historical consumption remains in Home Assistant Recorder external
   statistics. Do not duplicate those measurements in a domain repository.
-- Persist only the validated source identity/status needed for idempotent alert
-  recovery across restarts, as specified in [task 6](task-6-alerts-events.md).
-  Home Assistant Recorder retains user-facing entity/event history; the
-  architecture does not promise a permanent domain alert ledger.
+- The private persistence adapter exposed by `IdentityRegistry` owns the minimal
+  technical alert-recovery state. `load()`/`save(snapshot)` are complementary
+  logical operations of this existing private boundary, not a new alert
+  repository or adapter. The application loads the snapshot at startup and saves
+  validated changes through the same private snapshot mechanism used for stable
+  identities and associations.
+- The alert portion of that snapshot contains only validated facts required to
+  recognize a source report and replay deduplicated lifecycle state after
+  restart: `source_id`, source scope, verified source alert/event identity,
+  normalized status, and, when needed, the last validated timestamp or
+  fingerprint fields defined in [task 6](task-6-alerts-events.md). It must not
+  become a permanent collection of `AlertObservation` objects or a ledger of
+  `AlertEvent` objects, and it must not retain complete `Alert` objects, raw
+  payloads, credentials, resident details used only for presentation, or
+  source-specific descriptions.
+- Home Assistant Recorder remains responsible for user-facing entity/event
+  history. The private snapshot prevents repeated lifecycle transitions after
+  restart; it does not duplicate or replace Recorder history.
 - Never persist credentials, tokens, cookies, or raw authenticated payloads
   in the domain registry or history progress.
 
@@ -448,6 +462,9 @@ than pre-empted here.
 - [x] Proposed ports and normalized observation contracts are described.
 - [x] OCEA, scoped measurements, association, selection, future ingestion,
   alert, and Recorder flows are covered.
+- [x] The private identity snapshot contract explicitly includes only the
+  minimal technical alert-recovery state, with Recorder retaining visible
+  user history.
 - [x] Any future direct MQTT path is constrained to Home Assistant's native
   subscription boundary, not a domain broker client.
 - [x] Patterns are selected or rejected with reasons.
