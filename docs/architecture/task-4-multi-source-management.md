@@ -32,9 +32,19 @@ history handling, not multi-source meter identity or association.
 | Domain `meter_id` | Stable identity of one confirmed physical meter | The common identity after an explicit association |
 | OCEA `local_id` | OCEA dwelling scope | Not a meter identifier |
 | OCEA PDS ID | OCEA measurement-point reference, represented as an opaque string | Never compare directly to a wmbusmeters ID |
+| OCEA `Device.id` | Opaque external reference for a returned OCEA device record, when present; stability across replacement is unknown | Retain as a source reference; do not compare with a radio ID or serial |
+| OCEA `Device.pdsId` | Reference from a returned device record to an OCEA measurement point | Not a serial or radio identifier; no one-to-one PDS/device relationship is assumed |
+| OCEA `Device.numeroSerie` | Optional, nullable serial number of the physical device | Compare only with a verified wmbusmeters physical serial |
 | MQTT source `id` or driver identifier | Opaque reference scoped by the configured producer instance and driver | Use for source-record deduplication/lookup, not as a serial unless its documented meaning says it is one |
 | Serial number | Physical characteristic reported by a source | Primary cross-source matching fact only when the source identifies it as a serial number |
 | Manufacturer/model | Corroborating physical facts | Detect contradictions; not unique identifiers by themselves |
+
+The API lookup first retrieves a dwelling's PDS records and then requests device
+metadata using PDS IDs. The returned `Device` records carry `pdsId` separately
+from `numeroSerie`; do not treat the PDS ID as a device serial. The schema does
+not require `Device.id`, so an absent ID cannot be inferred from the PDS ID or
+serial. The API documentation also leaves open both PDS/device cardinality and
+whether `Device.id` remains stable when a meter is replaced.
 
 Keep both the raw source value and a canonical comparison value. The
 conservative canonicalization proposal is:
@@ -85,14 +95,18 @@ rules below.
 ### Automatic association rule
 
 For the OCEA-plus-MQTT scenario, automatically associate one MQTT source
-binding with one OCEA-known physical meter only when all of the following hold:
+binding with one OCEA device record only when all of the following hold:
 
-1. Both sources provide a validated, non-empty serial field whose semantics
-   are documented as a physical serial number.
+1. The returned OCEA `Device` record has a `Device.id` external reference, and
+   both it and the MQTT source provide a validated, non-empty serial field
+   whose semantics are documented as a physical serial number. On the OCEA
+   side, the serial field is `Device.numeroSerie`; `Device.id` is retained as
+   the external reference, not used as the serial.
 2. The canonical serial values match exactly under the approved normalization
    rules.
-3. The match is unique among OCEA meters in the configured dwelling and among
-   the source records in that MQTT producer scope.
+3. The match is unique among the available OCEA device records for the
+   configured dwelling and among the source records in that MQTT producer
+   scope.
 4. If both sources provide a manufacturer, their canonical manufacturer
    values agree. If either is missing, automatic matching additionally requires
    a documented guarantee that the serial namespace is unambiguous without
@@ -110,9 +124,10 @@ serial. The implementation must not silently merge or reassign a confirmed
 meter.
 
 Each source reference may have at most one confirmed `meter_id`; a physical
-meter may have bindings from several sources. A future manual association can
-confirm or correct a link, but it must be explicit, persisted, and surfaced
-when later source facts contradict it.
+meter may have bindings from several sources. These association rules do not
+establish a cardinality between OCEA PDS records and device records. A future
+manual association can confirm or correct a link, but it must be explicit,
+persisted, and surfaced when later source facts contradict it.
 
 ### Unmatched and non-OCEA records
 
@@ -358,15 +373,18 @@ disable unrelated meters or sources.
 1. Use one OCEA source instance per account config entry; its dwelling
    subentries define independent scopes. Treat the PDS inventory returned for
    each selected dwelling as authoritative. Keep `local_id` and the opaque
-   string PDS ID as separate source identifiers.
+   string PDS ID as separate source identifiers. Retain returned `Device.id`
+   as the OCEA device source reference when present, `Device.pdsId` as the PDS
+   reference, and `Device.numeroSerie` as the optional device serial.
 2. Treat `wmbusmeters` as enrichment-only when OCEA supplies the inventory.
    Do not create entities, statistics, or an alternate inventory from unmatched
    radio reports. Keep unmatched candidates in memory only for an active flow;
    never persist raw payloads or serial values.
-3. Do not compare a PDS ID or MQTT driver ID directly with a serial number.
-   Matching may be enabled only for a verified serial field, exact unique
-   match, and no known manufacturer/model contradiction. Until the deployed
-   driver contract is checked, automatic and manual matching are out of scope.
+3. Do not compare a PDS ID, OCEA `Device.id`, or MQTT driver ID directly with a
+   serial number. Matching may be enabled only by exact comparison of verified
+   `Device.numeroSerie` and wmbusmeters serial fields, with a unique match and
+   no known manufacturer/model contradiction. Until the deployed driver
+   contract is checked, automatic and manual matching are out of scope.
 4. Evaluate source selection independently for each meter, resource, quantity
    kind, and comparable time interval. Require valid values, known compatible
    units, freshness, and verified quality. Prefer the configured per-kind
@@ -392,6 +410,8 @@ remains unchanged.
 
 - [x] Source identifiers and physical serials are distinguished and
   normalization is conservative.
+- [x] OCEA `Device.id`, `Device.pdsId`, and `Device.numeroSerie` have distinct
+  roles; radio matching uses only the verified device and radio serials.
 - [x] Automatic association rules and ambiguous/unmatched behavior are
   explicit.
 - [x] OCEA-reference and independent-reference scenarios are covered.

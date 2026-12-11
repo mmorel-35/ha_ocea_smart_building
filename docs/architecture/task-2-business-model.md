@@ -46,12 +46,31 @@ physical meter's identity. Both remain source-scoped references in this
 generic model, even though the project knows them to be unique within OCEA.
 PDS identifiers, including `pdsId`, are opaque strings.
 
+### OCEA API identity mapping
+
+The API describes three distinct concepts:
+
+| API concept | Meaning | Identifier and domain treatment |
+| --- | --- | --- |
+| Dwelling | OCEA dwelling | `local_id`; retain as a dwelling-scoped `SourceReference`. |
+| MeasurementPoint | OCEA PDS measurement point | `Pds.id`, also referenced by `Device.pdsId`; retain as a measurement-point `SourceReference`, not as a physical-meter identity. |
+| PhysicalMeter / Device | Physical device record returned by OCEA | `Device.id` is its opaque external reference when present; `Device.numeroSerie` is its optional, nullable serial-number property. Keep both distinct from the PDS ID and from the internal `meter_id`. |
+
+The documented lookup is dwelling to PDS list, then a device lookup requested
+with PDS IDs; device metadata, including `numeroSerie`, is returned separately
+from the PDS record. The API schema does not establish a one-to-one or other
+cardinality between PDS records and devices, nor that `Device.id` remains
+stable when a physical meter is replaced. Keep both as open questions; do not
+infer a relationship cardinality or replacement rule. `Device.id` is not
+required by the schema, so do not fabricate one when absent.
+
 ## Proposed objects
 
 | Object | Responsibility | Essential attributes |
 | --- | --- | --- |
 | `Dwelling` | Optional location/context for meters. It is not a meter identity. | `dwelling_id` (stable internal ID); optional source references; optional display/location facts |
-| `PhysicalMeter` | Represents one real meter independently of its data sources. | `meter_id`; optional `serial_number`, `manufacturer`, `model`, `resource_capabilities`; optional current `dwelling_id`; optional notes |
+| `MeasurementPoint` (OCEA PDS) | Represents an OCEA measurement point, not a physical meter. | Opaque PDS ID as a measurement-point `SourceReference`; optional `dwelling_id`; optional evidence-based association to a `meter_id` or `channel_id` |
+| `PhysicalMeter` | Represents one real meter independently of its data sources. | `meter_id`; optional source reference to OCEA `Device.id`; optional `serial_number` from `Device.numeroSerie`; optional `manufacturer`, `model`, `resource_capabilities`; optional current `dwelling_id`; optional notes |
 | `MeasurementChannel` | Represents an independently identified register/channel on a physical meter when one meter has multiple statistical series. | `channel_id` (stable, scoped to `meter_id`); `meter_id`; optional resource and quantity kind |
 | `DataSource` | Represents one configured producer instance and how it delivers data. | `source_id`; `producer` (for example OCEA or `wmbusmeters`); `transport` (for example HTTPS or MQTT); optional non-secret display/configuration reference |
 | `SourceReference` (source binding) | Identifies a source-side object at its actual scope and optionally associates it with a domain object. | `source_reference_id`; `source_id`; opaque `external_reference_id`; `scope` (`account`, `dwelling`, `measurement_point`, `meter`, or `channel`); optional `dwelling_id`, `meter_id`, or `channel_id`; optional association status |
@@ -76,6 +95,11 @@ PDS identifiers, including `pdsId`, are opaque strings.
 - A PDS is an OCEA measurement-point reference, not proof of a physical meter
   or a register. It can be linked to a meter or channel only when evidence
   supports that relationship.
+- For OCEA, retain `Device.id` as the external reference for a returned device
+  record and `Device.pdsId` as its PDS reference. `Device.numeroSerie` belongs
+  to the device, not the PDS. Compare a radio serial only with this device
+  serial when both source fields are verified; never use the PDS ID as a serial
+  or radio identifier.
 - Every `Measurement` belongs to a source reference, which preserves
   provenance even when the source reports an account or dwelling aggregate.
   The reference's scope and optional domain association identify what the
@@ -234,6 +258,11 @@ These are illustrative mappings, not claims about unobserved payloads.
 - Represent each PDS as a measurement-point `SourceReference` with the exact
   string PDS ID as `external_reference_id`. Link it to a `PhysicalMeter` or
   `MeasurementChannel` only when evidence supports that association.
+- Represent each returned device record separately from its PDS. Retain
+  `Device.id` as its opaque source reference when present, use `Device.pdsId`
+  only to refer to the measurement point, and map `Device.numeroSerie` to the
+  physical device's optional serial number. Do not assume one device per PDS,
+  one PDS per device, or that a device ID survives replacement.
 - OCEA's dwelling aggregate endpoint (`/api/v1/local/{local_id}/conso/{fluid}`)
   produces measurements attached to the dwelling-scoped reference. It must not
   be assigned to an arbitrary or synthetic physical meter.
@@ -312,8 +341,9 @@ models in this task:
 | --- | --- |
 | `OCEAResident` / `OCEADwellingReference` / `OCEAOccupation` | Validated occupation periods grouped by dwelling; the history worker synchronizes each non-overlapping period separately and leaves vacancies unqueried |
 | `OCEADwelling` / `local_id` | Dwelling facts plus an OCEA dwelling-scoped source reference |
-| `OCEAPds` / `OCEAMeter` | OCEA measurement-point source reference and optional evidence for a physical-meter/channel association; a PDS is not itself the internal meter ID |
-| `OCEADeviceData` | Optional physical characteristics and evidence for a source-reference association |
+| `OCEAPds` | Measurement-point source reference identified by the opaque string PDS ID |
+| `OCEADeviceData` | Separate OCEA device record; retain `Device.id` as its external reference when present, `Device.pdsId` as the measurement-point reference, and `Device.numeroSerie` as the optional device serial |
+| `OCEAMeter` | Current integration-level combination of a PDS and its returned device metadata; keep the PDS identity distinct from the device reference and physical-meter identity in the domain model |
 | Dated PDS or dwelling consumption item | A source-provenanced `Measurement` attached to the matching measurement-point or dwelling reference |
 | `fuiteEstimee` | OCEA-specific estimate that remains source-specific until its unit and time semantics are verified; do not conflate it with an `Alert` or the unimplemented OCEA alert endpoints |
 
@@ -321,29 +351,27 @@ The existing OCEA API models should continue to reflect the wire contract.
 Task 3 places source normalization in adapters and introduces domain types
 incrementally, without changing established behavior.
 
+The `Alert` and `AlertEvent` entries above are the initial concepts. Task 6
+refines this model with `AlertObservation` and is the detailed reference for
+the final alert model; these are not competing definitions.
+
 ## Home Assistant external statistic identity
 
 The current OCEA history code builds per-PDS statistic IDs from a hash of
 `local_id` plus the PDS identifier, without the fluid key. Dwelling aggregate
-IDs remain dwelling- and fluid-scoped. These identifiers preserve the OCEA
-dwelling and measurement-point identity; removing the fluid suffix is an
-explicit Recorder identity migration. The old per-fluid Recorder IDs are not
-renamed or deleted; the history worker rebuilds dated readings from the OCEA
-API under the new fluid-independent IDs.
+IDs remain scoped by `local_id` and fluid. These identities preserve the OCEA
+dwelling and measurement-point context: the per-PDS key is the hash of
+`local_id` plus PDS ID, without a fluid suffix; the dwelling aggregate key is
+the hash of `local_id` with a fluid-specific suffix. The existing per-fluid
+Recorder IDs are not renamed or deleted; the history worker rebuilds dated
+readings under the current fluid-independent per-PDS IDs.
 
-The domain keeps `meter_id` as the stable identity of a physical meter. If that
-meter has one compatible statistical series, its statistic identity may use
-`meter_id`; if it has independent registers/channels, use the stable
-`channel_id` together with `meter_id` so their series cannot collide. A PDS ID
-remains a source measurement-point reference in the domain model. Dwelling
-aggregates use dwelling-scoped identity and remain separate from meter series.
-
-The fluid-independent per-PDS ID is an explicit migration already present in
-the current implementation. Future identity changes still require a migration
-plan that maps the current `local_id`/PDS IDs and private progress to the new
-meter/channel or dwelling/resource identity. Preserve history and do not merge
-incompatible quantities. Keep fluid/resource metadata in the statistic
-contract; use separate stable series identities when necessary.
+The physical `meter_id`, OCEA `Device.id`, and optional `channel_id` do not
+replace the PDS identity in existing OCEA historical statistics. Keep
+independent series distinct where required, but preserve the current OCEA
+statistic IDs and their `local_id`/PDS or `local_id`/fluid basis. Any future
+identity migration would require a separately justified, tested mapping for
+Recorder history and private progress; it is not part of this model change.
 
 ## Decisions and evidence gates
 
@@ -391,16 +419,20 @@ contract; use separate stable series identities when necessary.
    compatible resource/quantity/unit/time candidates; unresolved equal-rank
    conflicts produce no selected value.
 10. **Domain package:** implement substantial source-neutral association and
-   selection logic in a separately maintained, Home Assistant-independent
-   Python library. Do not create the package or add a dependency until the
-   model is ready for implementation; keep the custom integration as the
-   lifecycle and source adapter.
+   selection logic in an internal Python package within
+   `custom_components/ocea_smart_building/`, independent of Home Assistant
+   and technical adapters. Do not create an independent Python library at this
+   stage; consider later extraction only if multiple real consumers justify
+   it. Do not create the internal package until the model is ready for
+   implementation.
 11. **Recorder migration:** keep current PDS IDs based on `local_id` + PDS
-   without fluid and dwelling IDs based on dwelling + fluid. The prior
+   without fluid and dwelling aggregate IDs based on `local_id` with a
+   fluid-specific suffix. The prior
    per-fluid PDS Recorder series are not renamed; current history is rebuilt
-   from OCEA. Any later domain/channel ID migration requires an explicit,
-   tested mapping for Recorder IDs and private progress, with no merging of
-   incompatible quantities.
+   from OCEA. Device identity does not replace PDS identity for OCEA history.
+   Any later identity migration requires an explicit, tested mapping for
+   Recorder IDs and private progress, with no merging of incompatible
+   quantities.
 
 ## Task 2 acceptance checklist
 
@@ -408,6 +440,8 @@ contract; use separate stable series identities when necessary.
   association concepts are documented.
 - [x] Object responsibilities, essential attributes, and relationships are
   explicit.
+- [x] OCEA dwellings, measurement points, and device records have distinct
+  identifiers and unresolved cardinality/stability limits.
 - [x] Indexes, period consumption, and instantaneous measurements are
   distinguished.
 - [x] Units, timestamps, and source provenance are represented.
