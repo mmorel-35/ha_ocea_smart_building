@@ -1,0 +1,12 @@
+# Architecture work documents
+
+This directory contains one audit or modeling document for each task in the
+architecture roadmap. These documents capture analysis and decisions while the
+corresponding changes are being prepared.
+
+- [Task 1 — Existing architecture audit](task-1-audit.md)
+
+After implementation, move durable behavior and decisions into the maintained
+[architecture reference](../architecture.md) or the relevant project
+documentation. Then revise or remove task notes that are no longer useful;
+keep unresolved assumptions and compatibility decisions visible.

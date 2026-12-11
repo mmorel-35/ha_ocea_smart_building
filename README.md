@@ -133,6 +133,8 @@ so Home Assistant can synchronize the meter entities.
 
 See [docs/architecture.md](docs/architecture.md) for module responsibilities,
 data flow, and contributor-facing design invariants.
+For task-by-task architecture audits and modeling notes, see
+[docs/architecture/](docs/architecture/README.md).
 
 ### Manual consumption explorer
 
