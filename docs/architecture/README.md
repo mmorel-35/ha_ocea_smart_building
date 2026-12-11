@@ -9,6 +9,7 @@ corresponding changes are being prepared.
 - [Task 3 — Target architecture](task-3-target-architecture.md)
 - [Task 4 — Multi-source management](task-4-multi-source-management.md)
 - [Task 5 — Generalizing resources and measurements](task-5-fluids-measurements.md)
+- [Task 6 — Unified alerts and events](task-6-alerts-events.md)
 
 After implementation, move durable behavior and decisions into the maintained
 [architecture reference](../architecture.md) or the relevant project
