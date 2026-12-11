@@ -355,10 +355,12 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
 - External reference IDs remain exact, source-scoped opaque values and are not
   normalized as serial numbers. A raw/canonical serial pair is used only for
   verified physical serial comparison.
-- Automatic association is evidence-gated and requires a valid OCEA `Device.id`;
-  manual association is a distinct explicit-user decision that preserves
-  provenance and unverified-identity status. A missing or invalid `Device.id`
-  blocks only automatic association.
+- Automatic association is the only association mechanism. It requires a valid
+  OCEA `Device.id`, OCEA and verified MQTT physical serials that match exactly
+  after approved normalization, compatible fluid, uniqueness in the relevant
+  OCEA and MQTT scopes, no known manufacturer/model contradiction, and no
+  existing binding conflict. Missing or invalid evidence leaves the match
+  unresolved; it has no manual fallback.
 - A dwelling subentry owns its coordinator, entities and history cache. Removing
   one subentry must not remove another dwelling's cache or Recorder statistics.
 - PDS discovery is cached for the lifetime of the loaded entry. Reload the

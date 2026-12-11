@@ -38,12 +38,10 @@ values happen to be equal. `external_reference_id` always preserves the exact
 source value and scope. A physical serial additionally keeps a raw source value
 and a canonical value used only for verified comparison.
 
-Association may be automatic or manual. Automatic association is an
-evidence-derived decision and requires every automatic-association gate.
-Manual association is an explicit user decision: it must persist the source
-provenance and association decision, must not claim that an unverified physical
-identity is confirmed, and must surface later contradictions. It does not
-silently merge or reassign a meter.
+Association is exclusively an evidence-derived automatic decision and requires
+every automatic-association gate. No explicit user choice or manual
+reconciliation is provided or planned. A failed or contradictory match remains
+unresolved.
 
 Associations from source objects to domain objects are explicit. A
 `SourceReference` may remain unassociated while its target is unknown or
@@ -51,8 +49,9 @@ ambiguous; its observations remain attributed to that source object in the
 domain model. This provenance rule does not require durable storage of every
 observation; task 3 defines what survives restart. Do not merge physical
 meters based only on similar serials, fluid, location, or readings. If an
-association cannot be established confidently, leave it unresolved for a
-later explicit reconciliation policy.
+association cannot be established confidently, leave it unresolved.
+Do not create an entity or statistic for an unassociated radio meter and
+do not use its measurements for an OCEA meter.
 
 OCEA's `local_id` identifies a dwelling, not a physical meter. A PDS identifier
 identifies an OCEA measurement point and is not automatically proof of a
@@ -436,12 +435,11 @@ Recorder history and private progress; it is not part of this model change.
    likewise handled as incomplete target data, not as an inferred identifier.
    External reference IDs are not subject to serial normalization. Keep them
    exact and separate from raw/canonical physical serial properties.
-   Manual association remains a separate explicit-user action and is not
-   enabled by a serial match alone. A missing or invalid OCEA `Device.id`
-   blocks automatic association, but this document introduces no additional
-   rule that prohibits a manual association; it may be offered only with
-   transparent source provenance and an explicit indication that unverified
-   identity was not promoted.
+   Association also requires an exact unique serial match, compatible fluid,
+   absence of conflicting manufacturer/model evidence, and absence of a
+   conflicting existing binding or registry invariant. A missing or invalid
+   OCEA `Device.id` blocks association. None of these conditions may be
+   replaced by a manual choice.
 3. **Source instances:** one OCEA source instance belongs to the account
    config entry and serves all dwelling subentries. One MQTT source instance
    represents one configured producer deployment/topic namespace; separate

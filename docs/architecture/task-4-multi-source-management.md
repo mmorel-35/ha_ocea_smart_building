@@ -130,12 +130,13 @@ binding with one OCEA device record only when all of the following hold:
 5. The match is unique among the available OCEA device records for the
    configured dwelling and among the source records in that MQTT producer
    scope.
-6. If both sources provide a manufacturer, their canonical manufacturer
-   values agree. If either is missing, automatic matching additionally requires
-   a documented guarantee that the serial namespace is unambiguous without
-   manufacturer context. A known manufacturer or model contradiction blocks
-   automatic association.
-7. No existing binding, manual association, or registry invariant conflicts
+6. Manufacturer or model facts are retained as evidence only. Missing data
+   does not identify a meter and does not, by itself, prove or disprove an
+   otherwise unique match.
+7. The fluid types are compatible.
+8. No other known information contradicts the association, including known
+   manufacturer or model facts.
+9. No existing binding or registry invariant conflicts
    with the proposed link.
 
 If `Device.id` is absent or invalid, no automatic association is possible even
@@ -153,34 +154,9 @@ meter.
 
 Each source reference may have at most one confirmed `meter_id`; a physical
 meter may have bindings from several sources. These association rules do not
-establish a cardinality between OCEA PDS records and device records. A future
-manual association can confirm or correct a link, but it must be explicit,
-persisted, and surfaced when later source facts contradict it.
-
-### Manual association rule
-
-A manual association is a separate decision made explicitly by the user. It
-must:
-
-- result from a visible, explicit user action;
-- persist the association and identify it as manual;
-- preserve the provenance and exact external reference of both sources;
-- distinguish an external-reference link from a confirmed physical-identity
-  match;
-- not present an identity as physically verified when the source contract or
-  real payload does not support that claim; and
-- surface later contradictions and require another explicit correction.
-
-Manual association is not inferred from a serial match, manufacturer/model
-agreement, name, location, radio strength, fluid, or readings alone. It must
-never silently merge or reassign a confirmed meter.
-
-A missing or invalid OCEA `Device.id` blocks only automatic association. It
-does not, by itself, prohibit a manual association under the rules above:
-the absence or invalidity of the external OCEA record reference must remain
-visible and must not be converted into a substitute physical identity.
-Automatic association never consumes or replaces a manual decision without
-an explicit reconciliation policy.
+establish a cardinality between OCEA PDS records and device records. There is
+no manual fallback: an unresolved or contradictory match remains unresolved
+and must not be corrected by a user choice or heuristic.
 
 ### Unmatched and non-OCEA records
 
@@ -237,7 +213,7 @@ Automatic entity creation is not unique to `wmbusmeters`:
 | Producer/integration | Documented Home Assistant behavior | Relevance and caveat |
 | --- | --- | --- |
 | [Home Assistant MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) | An MQTT producer can publish discovery configuration and state topics; Home Assistant creates MQTT entities/devices and records unique IDs in its registries. | Generic path for MQTT publishers; the entity metadata is still not proof of a physical meter match. |
-| [`wmbusmeters` Home Assistant add-on](https://github.com/wmbusmeters/wmbusmeters-ha-addon/blob/main/wmbusmeters-ha-addon-edge/DOCS.md) | Per-meter discovery can be disabled, automatic, or manual. Automatic mode builds entities from the meter telegram and driver fields; defaults vary across add-on tracks. | Directly relevant to radio meters; inspect the deployed version and discovery payload before relying on its identifiers or serial fields. |
+| [`wmbusmeters` Home Assistant add-on](https://github.com/wmbusmeters/wmbusmeters-ha-addon/blob/main/wmbusmeters-ha-addon-edge/DOCS.md) | Its add-on discovery modes are internal to that producer and do not constitute association with OCEA or entitlement to Home Assistant entities in this integration. | Directly relevant only as producer evidence; inspect the deployed version and payload before relying on its identifiers or serial fields. |
 | [OpenMQTTGateway](https://docs.openmqttgateway.com/integrate/home_assistant.html) and [Theengs Gateway](https://gateway.theengs.io/use/use.html) | Publish MQTT discovery for supported decoded devices, including BLE and/or RTL_433 sources. | Shows other MQTT-to-Home-Assistant entity producers; device classes, fields, and meter suitability depend on the source. |
 | [Zigbee2MQTT](https://www.zigbee2mqtt.io/guide/usage/integrations/home_assistant.html) | Uses MQTT discovery to add devices and entities to Home Assistant. | Another integration-owned MQTT discovery path; its device identifiers are Zigbee2MQTT source identifiers. |
 | [rtl_433 Home Assistant integration](https://github.com/rtl-433-hass/rtl_433/blob/main/docs/device-discovery.md) | Lists heard devices, then asks the user to add or ignore them; discovery does not automatically add every heard device. | Illustrates a curated discovery workflow rather than automatic entity creation. |
@@ -252,8 +228,9 @@ An adapter over existing Home Assistant entities could allow this integration
 to consume compatible data from `wmbusmeters` MQTT Discovery and other
 integrations without subscribing to each producer's MQTT topics. It would:
 
-1. Require explicit user selection of a device/entity or another narrow
-   configured scope; never import every sensor or every radio device in range.
+1. Use only a narrow configured scope; never import every sensor or every radio
+   device in range and never expose a radio source as a dwelling meter merely
+   because an entity exists.
 2. Use registry metadata to locate the selected entity and its provider.
    Persist a source-scoped registry reference such as `(platform, unique_id)`,
    not the user-editable `entity_id` as physical identity.
@@ -387,7 +364,7 @@ quantity, that source is selected if its candidate is eligible.
 | A source becomes stale after previously winning | Fall back to the next eligible source; if none exists, expose unavailable rather than stale-as-current |
 | Duplicate source message/record | Deduplicate only by a stable source-scoped record ID or verified source/time identity; never deduplicate across sources on value equality alone |
 | Serial maps to multiple meters or source records | Keep the association unresolved; no automatic merge |
-| Manual association later contradicts source facts | Preserve the explicit link, surface the contradiction, and require an explicit correction |
+| Association facts later become contradictory | Remove/retain the confirmed binding only under a separately defined lifecycle rule; never replace it from a manual choice or heuristic |
 
 Logs and diagnostics must identify the failure category without including
 credentials, tokens, raw payloads, resident/dwelling identifiers, or serial
@@ -442,12 +419,10 @@ disable unrelated meters or sources.
 3. Do not compare a PDS ID, OCEA `Device.id`, or MQTT driver ID directly with a
    serial number. Matching may be enabled only by exact comparison of verified
    `Device.numeroSerie` and the verified wmbusmeters JSON `id`, with a unique
-   match and no known manufacturer/model contradiction. Until the deployed
-   driver contract and real payload are checked, neither an automatic match nor
-   a manual match may treat JSON `id` as a verified physical serial. Manual
-   association may remain a future explicit-user decision for an
-   external-reference link, but it must not claim verified physical identity
-   until the applicable source contract is demonstrated.
+   match, compatible fluid, no known manufacturer/model contradiction, and no
+   existing conflict. Until the deployed driver contract and real payload are
+   checked, JSON `id` must not be treated as a verified physical serial.
+   A serial match never creates an association without all other gates.
 4. Evaluate source selection independently for each meter, resource, quantity
    kind, and comparable time interval. Require valid values, known compatible
    units, freshness, and verified quality. Prefer the configured per-kind
@@ -480,9 +455,8 @@ remains unchanged.
   substitute identifier is fabricated.
 - [x] Automatic association rules and ambiguous/unmatched behavior are
   explicit.
-- [x] Manual association is explicit and persisted, preserves source provenance,
-  does not promote unverified identity, and does not silently merge or reassign
-  meters.
+- [x] No manual association or manual reconciliation is planned; only complete
+  automatic evidence can establish a persistent association.
 - [x] OCEA-reference and independent-reference scenarios are covered.
 - [x] Selection is defined per resource and quantity kind with availability,
   freshness, quality, and reliability considered.

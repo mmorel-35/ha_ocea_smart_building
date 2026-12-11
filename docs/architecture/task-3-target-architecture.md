@@ -110,18 +110,20 @@ and Recorder calls in their adapters.
   topic segments, `meter`, and `name` must not be used as the junction key.
   `Device.id` remains mandatory for automatic-association candidate eligibility
   even though the OpenAPI schema may omit or leave it uncertain.
-- A missing or invalid `Device.id` blocks automatic association but is not
-  documented here as a reason to prohibit an explicit manual association.
-  Manual association remains user-decided and must persist both source
-  provenance and the manual status; it must not claim an unverified physical
-  identity and must surface later contradictions.
+- A missing or invalid `Device.id` blocks association. Association has no
+  manual fallback or user-confirmed override.
+- Association additionally requires verified deployed-driver payload
+  semantics, exact unique canonical serial matching, compatible fluid, no
+  contradiction from known manufacturer/model facts, and no existing binding
+  or registry conflict.
 - The source adapter reports the external identifier, its actual scope, and
   facts it can verify. The application resolves it to a dwelling, meter, or
   channel when justified; otherwise it retains an unresolved source reference.
-- Association is confirmed only by an explicit trusted rule or an explicit
-  user decision. Similar names, fluids, locations, and readings are not
-  sufficient. Unresolved observations remain available through their source
-  references without being assigned to a physical meter.
+- Association is confirmed only by the complete trusted automatic rule.
+  Similar names, fluids, locations, and readings are not sufficient.
+  Fluid validates correspondence but never identifies a meter by itself.
+  Unresolved observations remain available through their source references
+  without being assigned to a physical meter or exposed as dwelling entities.
 - A `MeasurementSelectionPolicy` in the application layer chooses which
   compatible observation backs a Home Assistant value. It is an interface,
   not a hard-coded rule that OCEA always wins. Task 4 defines the actual
@@ -197,7 +199,8 @@ identity is a migration contract, not part of a source adapter.
 
 - Persist stable domain identities (`meter_id`, `dwelling_id`, and any required
   `channel_id`), source references, and explicit associations in the private
-  identity registry. These are needed to preserve identity across reloads.
+  identity registry. Persist only associations justified by all automatic
+  gates; do not persist unresolved candidates or manual overrides.
 - Persist only the minimal history-worker progress needed to resume or correct
   external-statistic imports, using the existing private progress mechanism.
   Treat those progress keys as migration-sensitive; they are not measurement
@@ -304,7 +307,8 @@ task 8.
    changing config entries or entity output. Keep HA imports outside the core.
 3. **Persist identity explicitly.** Add a private registry adapter for stable
    `meter_id`, necessary `channel_id` values, source references, and confirmed
-   associations. Map OCEA PDS references without assuming that a PDS is a meter.
+   automatic associations. Do not persist unresolved candidates or add a manual
+   reconciliation path. Map OCEA PDS references without assuming that a PDS is a meter.
 4. **Adapt OCEA incrementally.** Wrap the current client and validated models
    behind the source adapter. Preserve B2C request, cookie, PKCE, redirect, and
    User-Agent behavior; do not replace the authentication flow as part of this
