@@ -94,6 +94,18 @@ and Recorder calls in their adapters.
 - The application registry assigns and persists stable domain `meter_id` and,
   only when required, `channel_id` values. An OCEA PDS ID or MQTT-side ID
   remains a source-scoped reference, not a cross-source domain identity.
+- OCEA `Device.id` is the external reference for the returned device record;
+  `Device.pdsId` points to an OCEA measurement point; `Device.numeroSerie` is
+  the physical serial declared by OCEA. wmbusmeters JSON `id` is a
+  driver-published meter identifier that is eligible as the physical serial
+  for association only after deployed-driver verification. wmbusmeters `meter`
+  is the driver name and `name` is the configured display name; neither is a
+  physical identifier.
+- The target association key is OCEA `Device.numeroSerie` compared with the
+  verified wmbusmeters JSON `id`. `Device.id`, `Device.pdsId`, PDS IDs, MQTT
+  topic segments, `meter`, and `name` must not be used as the junction key.
+  `Device.id` remains mandatory for automatic-association candidate eligibility
+  even though the OpenAPI schema may omit or leave it uncertain.
 - The source adapter reports the external identifier, its actual scope, and
   facts it can verify. The application resolves it to a dwelling, meter, or
   channel when justified; otherwise it retains an unresolved source reference.

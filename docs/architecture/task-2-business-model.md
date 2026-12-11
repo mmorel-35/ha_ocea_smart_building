@@ -54,7 +54,7 @@ The API describes three distinct concepts:
 | --- | --- | --- |
 | Dwelling | OCEA dwelling | `local_id`; retain as a dwelling-scoped `SourceReference`. |
 | MeasurementPoint | OCEA PDS measurement point | `Pds.id`, also referenced by `Device.pdsId`; retain as a measurement-point `SourceReference`, not as a physical-meter identity. |
-| PhysicalMeter / Device | Physical device record returned by OCEA | `Device.id` is its opaque external reference when present; `Device.numeroSerie` is its optional, nullable serial-number property. Keep both distinct from the PDS ID and from the internal `meter_id`. |
+| PhysicalMeter / Device | Physical device record returned by OCEA | `Device.id` is the opaque external reference for the OCEA record when present; `Device.pdsId` references its measurement point; `Device.numeroSerie` is the optional, nullable physical serial-number property. Keep all three values distinct and do not use `Device.id` or `Device.pdsId` as a serial or wmbusmeters key. |
 
 The documented lookup is dwelling to PDS list, then a device lookup requested
 with PDS IDs; device metadata, including `numeroSerie`, is returned separately
@@ -99,7 +99,9 @@ required by the schema, so do not fabricate one when absent.
   record and `Device.pdsId` as its PDS reference. `Device.numeroSerie` belongs
   to the device, not the PDS. Compare a radio serial only with this device
   serial when both source fields are verified; never use the PDS ID as a serial
-  or radio identifier.
+  or radio identifier. `Device.id` remains a required OCEA record reference
+  for target automatic-association eligibility, but it is never a junction key
+  with wmbusmeters.
   An OCEA `Device.id` is mandatory for that device record to be an automatic
   association candidate in the target model. This is a model requirement even
   though the current API schema does not guarantee it. A record with a missing
@@ -283,9 +285,18 @@ These are illustrative mappings, not claims about unobserved payloads.
 
 - Model the configured `wmbusmeters` producer instance as `DataSource` with
   MQTT transport. MQTT is not the producer or meter identity.
+- In the decoded JSON, distinguish `id`, `meter`, and `name`: `meter` is the
+  decoding-driver name, `name` is the configured display name, and `id` is
+  the driver-published meter identifier. `id` is a candidate physical serial
+  only after the deployed driver and payload prove that semantics.
 - Store the exact source-side identifier as `external_reference_id`, scoped by
-  the source instance and source-object scope. Do not assume it is a
-  manufacturer serial number.
+  the source instance and source-object scope. Do not assume this identifier
+  is a manufacturer serial number.
+- The target OCEA/wmbusmeters junction is
+  `Device.numeroSerie` ↔ `wmbusmeters JSON.id`, only after both values are
+  present, valid, and driver/payload verified. Do not compare `Device.id`,
+  `Device.pdsId`, `meter`, `name`, MQTT topic segments, or `$METER_ID` unless
+  they are independently demonstrated to be verified physical serial fields.
 - Map fields to resource, quantity kind, time, and unit only after validating
   the corresponding driver semantics. A cumulative register reported as a
   volume remains an index, not period consumption.

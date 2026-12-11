@@ -342,6 +342,16 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   and subentry IDs remain separate from both identifiers.
 - OCEA dwelling (`local_id`) and PDS identifiers are globally unique, so
   dwelling deduplication and the existing history-cache keys remain global.
+- OCEA `Device.id` identifies the external OCEA device record and must remain
+  available for target automatic-association eligibility. It is distinct from
+  `Device.pdsId`, which references a measurement point, and
+  `Device.numeroSerie`, which is the physical serial. No OCEA or wmbusmeters
+  association may compare `Device.id` or `Device.pdsId` with MQTT identity
+  fields.
+- In wmbusmeters MQTT payloads, JSON `id` is a candidate physical serial only
+  after the deployed driver's semantics are verified; `meter` is the decoder
+  name and `name` is a configured display name. Real topics, payload fields,
+  driver behavior, and transformations remain evidence gates before activation.
 - A dwelling subentry owns its coordinator, entities and history cache. Removing
   one subentry must not remove another dwelling's cache or Recorder statistics.
 - PDS discovery is cached for the lifetime of the loaded entry. Reload the

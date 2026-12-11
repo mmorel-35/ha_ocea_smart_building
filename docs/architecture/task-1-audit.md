@@ -190,6 +190,16 @@ wmbusmeters configuration or payload, so real topics, payload schema, units,
 cadence, availability policy, and identifiers must be confirmed before
 implementation.
 
+The decoded wmbusmeters JSON fields must not be conflated: `meter` is the
+decoding-driver name, `name` is the configured display name, and `id` is the
+meter identifier published by the selected driver. `id` may be the physical
+serial number, but this is not guaranteed across drivers or deployments. The
+driver contract and real payload must therefore verify that `id` is physically
+compatible with OCEA `Device.numeroSerie`; neither `Device.id` nor
+`Device.pdsId` participates in this comparison. `$METER_ID`, topic segments,
+`meter`, and `name` are also not substitute serial values until explicitly
+verified.
+
 ## Tests and quality gates
 
 Tests cover config flow and entry lifecycle, coordinator/entity behavior,

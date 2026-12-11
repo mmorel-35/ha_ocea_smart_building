@@ -35,7 +35,9 @@ history handling, not multi-source meter identity or association.
 | OCEA `Device.id` | Opaque external reference for a returned OCEA device record, when present; stability across replacement is unknown | Retain as a source reference; do not compare with a radio ID or serial |
 | OCEA `Device.pdsId` | Reference from a returned device record to an OCEA measurement point | Not a serial or radio identifier; no one-to-one PDS/device relationship is assumed |
 | OCEA `Device.numeroSerie` | Optional, nullable serial number of the physical device | Compare only with a verified wmbusmeters physical serial |
-| MQTT source `id` or driver identifier | Opaque reference scoped by the configured producer instance and driver | Use for source-record deduplication/lookup, not as a serial unless its documented meaning says it is one |
+| wmbusmeters JSON `id` | Driver-published meter identifier in the decoded MQTT payload | Candidate for the physical serial only after the deployed driver and real payload prove that semantics |
+| wmbusmeters `meter` | Decoding-driver name | Not a meter identity or serial |
+| wmbusmeters `name` | Display name configured in wmbusmeters | Not a physical identity or serial |
 | Serial number | Physical characteristic reported by a source | Primary cross-source matching fact only when the source identifies it as a serial number |
 | Manufacturer/model | Corroborating physical facts | Detect contradictions; not unique identifiers by themselves |
 
@@ -109,9 +111,11 @@ binding with one OCEA device record only when all of the following hold:
 2. The OCEA device and MQTT source both provide a validated, non-empty physical
    serial. On the OCEA side, the serial field is `Device.numeroSerie`; it is
    distinct from `Device.id`, which is retained as the external reference and
-   never used as the serial.
-3. The MQTT serial field is verified as a physical serial field by the deployed
-   driver contract, not inferred from a radio ID, topic, or display name.
+   never used as the serial or association key.
+3. The MQTT serial field is verified as the JSON `id` published by the deployed
+   driver. `meter` is only a driver name and `name` is only a configured display
+   name; neither is inferred to be the serial. A topic segment or `$METER_ID`
+   is not a substitute for a verified payload serial.
 4. The canonical serial values match exactly under the approved normalization
    rules.
 5. The match is unique among the available OCEA device records for the
@@ -403,9 +407,10 @@ disable unrelated meters or sources.
    never persist raw payloads or serial values.
 3. Do not compare a PDS ID, OCEA `Device.id`, or MQTT driver ID directly with a
    serial number. Matching may be enabled only by exact comparison of verified
-   `Device.numeroSerie` and wmbusmeters serial fields, with a unique match and
-   no known manufacturer/model contradiction. Until the deployed driver
-   contract is checked, automatic and manual matching are out of scope.
+   `Device.numeroSerie` and the verified wmbusmeters JSON `id`, with a unique
+   match and no known manufacturer/model contradiction. Until the deployed
+   driver contract and real payload are checked, automatic and manual matching
+   are out of scope.
 4. Evaluate source selection independently for each meter, resource, quantity
    kind, and comparable time interval. Require valid values, known compatible
    units, freshness, and verified quality. Prefer the configured per-kind
