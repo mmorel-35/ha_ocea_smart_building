@@ -118,25 +118,25 @@ when later source facts contradict it.
 
 - When OCEA is the reference source, an unmatched radio record does not create
   a `PhysicalMeter`, device, entity, or external-statistics series.
-- The application may retain a bounded unresolved `SourceReference` and
-  minimal verified candidate facts for reconciliation. It must not retain raw
-  MQTT payloads just to keep unmatched data.
+- For the first implementation, do not persist unmatched radio records. A
+  bounded in-memory candidate may be used during an active setup flow, but
+  never keep raw MQTT payloads or serials for later reconciliation.
 - Measurements from an unresolved binding remain source-attributed and
   inaccessible as a physical meter's selected Home Assistant state.
 - If another source is explicitly configured as the reference source, its
-  verified records may create source-bound physical meters within that
-  configured scope. This does not authorize unrelated source records or
-  ambiguous cross-source matches.
+  verified records may create source-bound physical meters only in a later,
+  explicitly designed source-setup flow. The initial implementation remains
+  OCEA-reference-only and does not create an inventory from radio traffic.
 - When a reference source is removed or unavailable, do not delete confirmed
   meters or bindings just because discovery is temporarily incomplete.
 
-## Future option: existing Home Assistant entities as a source
+## Alternative assessed: existing Home Assistant entities as a source
 
-This is a researched alternative, not a prerequisite of the initial
-architecture. The initial use case is to consume data published by
-`wmbusmeters` over MQTT. Task 8 will inspect the actual deployment and select
-either direct subscription to its MQTT data or explicitly selected entities
-already created by MQTT Discovery. Do not implement both paths by default.
+This is a researched alternative, not the selected ingestion path. The target
+design consumes `wmbusmeters` data through a direct subscription to Home
+Assistant's MQTT API. Task 8 must verify the deployed topic and payload
+contract before implementation; it does not choose between ingestion paths.
+Do not also ingest the producer's MQTT Discovery entities.
 
 The Home Assistant registries and state machine provide a second possible
 ingestion path; they must not be conflated:
@@ -205,7 +205,7 @@ the upstream integration: it may publish rounded, converted, aggregated, or
 incomplete state, and may not expose a serial number. Registry metadata is a
 discovery aid, not a guarantee of value quality or physical identity.
 
-### Compare ingestion paths before choosing
+### Ingestion paths considered
 
 | Path | Strength | Main risk |
 | --- | --- | --- |
@@ -218,13 +218,12 @@ measurements from two physical sources. If both paths are enabled for the same
 producer, they must be linked to one source identity and deduplicated by a
 verified source record identity, or only one path should be selected.
 
-Task 8 owns the path decision after inspecting the deployed `wmbusmeters`
-configuration and the user's actual data flow. The initial implementation
-should support only the selected path. Keep the entity-source adapter as a
-future option if direct MQTT is selected, or choose it for the initial source
-only if the deployed setup already provides the required MQTT-discovered
-entities and their state semantics are sufficient. Do not auto-associate
-entities merely because Home Assistant registered them.
+The direct MQTT adapter is the selected path because it retains producer-level
+measurements and provenance for this integration's association and selection
+policy. Task 8 verifies whether the deployed producer meets the required
+contract and implements this path only after verification. Keep the entity
+source adapter as a possible future alternative, not a parallel fallback. Do
+not auto-associate entities merely because Home Assistant registered them.
 
 ## Measurement compatibility and source selection
 
@@ -332,12 +331,12 @@ disable unrelated meters or sources.
 1. **OCEA only:** OCEA defines the configured dwelling inventory. Its PDS
    bindings produce the existing readings and history. No MQTT source is
    required.
-2. **OCEA plus a unique serial match:** OCEA creates the physical meter.
-   `wmbusmeters` provides a validated serial that matches exactly and uniquely
-   with no known contradiction; its source binding enriches that same meter.
-3. **Radio meter not in OCEA dwelling:** Retain only the minimal unresolved
-   source binding if useful for later reconciliation. Do not create a physical
-   meter or Home Assistant entity.
+2. **OCEA plus a unique serial match:** OCEA defines the current meter
+   inventory. A future MQTT binding may enrich a meter only after the actual
+   driver exposes a documented, exact, unique serial with no contradiction.
+   Automatic matching is disabled until that evidence is verified.
+3. **Radio meter not in OCEA dwelling:** Do not persist the unmatched report
+   or create a physical meter, entity, or statistic.
 4. **Two OCEA meters or radio records share a serial:** Both remain separate
    and the association is ambiguous, even if model, fluid, or readings appear
    similar.
@@ -348,41 +347,46 @@ disable unrelated meters or sources.
    recency, or report a conflict if no rule yields one winner.
 7. **Sources report different time resolutions:** Keep the series distinct
    until an explicit aggregation/resampling policy is designed and tested.
-8. **OCEA is absent:** A separately configured reference source may establish
-   its own scoped inventory. An enrichment-only MQTT source cannot do so.
+8. **OCEA is absent:** The initial design does not enable MQTT as a
+   replacement reference source. A later source-setup design must explicitly
+   define inventory scope and authorization before allowing that behavior.
 9. **One source fails while another works:** Continue with the healthy source
    only when it has a fresh, compatible value; otherwise report unavailable.
 
-## Recommendations and decisions still needed
+## Decisions and evidence gates
 
-1. Keep serial normalization conservative and retain only the minimum
-   association evidence needed in private storage. Never log, expose in
-   diagnostics, or commit raw serial values or payloads.
-2. Treat the OCEA dwelling's PDS inventory as authoritative when OCEA is
-   configured. Treat `wmbusmeters` as enrichment-only by default and do not
-   expose unmatched radio devices.
-3. Auto-associate only exact, unique serial matches with no known physical
-   contradiction. Preserve ambiguous candidates and add explicit manual
-   association only in a later configuration task.
-4. Keep source observations logically distinct with provenance. This does not
-   require persisting every observation; task 3 defines which identity and
-   history data survive restart. Build per-resource/per-kind selection
-   profiles; do not globally prefer OCEA or MQTT and do not merge unlike
-   quantity kinds.
-5. In task 8, inspect the actual `wmbusmeters` setup and choose one ingestion
-   path. Before implementing MQTT matching, verify which driver fields are
-   true serials, how their case and separators are defined, which units/quality
-   facts exist, and what update cadence/availability semantics apply.
-6. Before supporting multiple sources for one entity, select freshness
-   windows, source reliability ranks, quality mapping, and conflict tolerances
-   from verified source contracts.
+1. Use one OCEA source instance per account config entry; its dwelling
+   subentries define independent scopes. Treat the PDS inventory returned for
+   each selected dwelling as authoritative. Keep `local_id` and the opaque
+   string PDS ID as separate source identifiers.
+2. Treat `wmbusmeters` as enrichment-only when OCEA supplies the inventory.
+   Do not create entities, statistics, or an alternate inventory from unmatched
+   radio reports. Keep unmatched candidates in memory only for an active flow;
+   never persist raw payloads or serial values.
+3. Do not compare a PDS ID or MQTT driver ID directly with a serial number.
+   Matching may be enabled only for a verified serial field, exact unique
+   match, and no known manufacturer/model contradiction. Until the deployed
+   driver contract is checked, automatic and manual matching are out of scope.
+4. Evaluate source selection independently for each meter, resource, quantity
+   kind, and comparable time interval. Require valid values, known compatible
+   units, freshness, and verified quality. Prefer the configured per-kind
+   source rank, then quality and recency; if equally ranked observations
+   conflict, retain provenance and select no value rather than averaging.
+5. On source failure, fall back only to another fresh compatible observation.
+   Once none remains, expose unknown/unavailable, never zero; keep historical
+   observations intact.
+6. If an MQTT adapter is implemented, use one direct subscription path through
+   Home Assistant's native MQTT API. Do not also ingest the same producer's
+   Discovery entities. Register unsubscribe callbacks on entry unload. A
+   future independent reference source requires its own setup flow and
+   explicit scope policy.
 
-Open implementation decisions are the Task 8 ingestion-path choice, the
-confirmed `wmbusmeters` serial field and its uniqueness/case guarantees,
-normalization exceptions, source-specific reliability/freshness values, the
-behavior for equally ranked conflicting observations, and how users may review
-or correct an association. These do not justify weakening the default
-no-uncertain-match rule.
+The only implementation evidence gate is the actual non-sensitive deployment
+contract for `wmbusmeters`: configured topics, payload fields, serial
+semantics, units, cadence, and availability/offline behavior. Source ranks,
+freshness windows, and comparison tolerances must be configured from that
+contract rather than guessed. Until then, the current OCEA-only behavior
+remains unchanged.
 
 ## Task 4 acceptance checklist
 

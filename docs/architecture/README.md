@@ -1,8 +1,9 @@
 # Architecture work documents
 
 This directory contains one working architecture document for each task in
-the roadmap. These documents capture analysis and decisions while the
-corresponding changes are being prepared.
+the roadmap. Each document records decisions already supported by the code or
+chosen for the target design, separately from evidence gates that require
+external data unavailable in the repository.
 
 - [Task 1 — Existing architecture audit](task-1-audit.md)
 - [Task 2 — Source-independent business model](task-2-business-model.md)
@@ -14,4 +15,4 @@ corresponding changes are being prepared.
 After implementation, move durable behavior and decisions into the maintained
 [architecture reference](../architecture.md) or the relevant project
 documentation. Then revise or remove task notes that are no longer useful;
-keep unresolved assumptions and compatibility decisions visible.
+keep the remaining evidence gates and compatibility decisions visible.

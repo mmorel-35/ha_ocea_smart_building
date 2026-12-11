@@ -254,21 +254,34 @@ The extension boundary is a verified source-to-resource mapping plus reusable
 quantity/unit and Home Assistant metadata. Unknown source units or semantics
 remain unnormalized until evidence is available.
 
-## Open decisions before implementation
+## Decisions and evidence gates
 
-1. Define the stable meter/channel identity for each statistical series and a
-   complete migration mapping from current statistic/progress keys before any
-   future change. The per-meter fluid-suffix migration is already implemented;
-   earlier per-fluid series are not renamed.
-2. Verify actual payloads, units, and temporal semantics before adding gas,
-   electricity, flow, power, or temperature to an OCEA/MQTT source adapter.
-3. Decide whether future native entities should expose source intervals,
-   cumulative indexes, or derived totals; do not infer this from resource names.
-4. Test whether OCEA heating-energy statistics are suitable for an individual
-   device in the targeted Energy dashboard UX; the Core having a compatible
-   energy statistic does not establish that user-facing choice.
-5. Resolve and test the current water-leak entity's unsupported
-   `WATER`/`MEASUREMENT` class combination without changing its entity identity.
+1. Keep the current statistic identities: per-meter IDs hash `local_id` and
+   PDS without a fluid suffix; dwelling aggregate IDs remain dwelling/fluid
+   scoped. The fluid-suffix change is already implemented. Do not rewrite
+   either identity for a future `meter_id`/`channel_id` until a tested mapping
+   covers Recorder history and private progress.
+2. Keep the normalized resource vocabulary `water.cold`, `water.warm`, and
+   `energy.thermal` for current OCEA fluids. Treat OCEA daily values as
+   `period_consumption` in `m³` or `kWh`; never infer an index or derive a
+   consumption delta. Keep dwelling totals separate from PDS totals because
+   their overlap is unverified.
+3. Do not add gas, electricity, flow, power, or temperature to OCEA mappings
+   without verified source payloads, units, and time semantics. Preserve
+   unknown values as source-side facts rather than guessing conversions.
+4. Keep CETC heating as thermal energy in `kWh`, not grid electricity. Do not
+   claim Energy-dashboard support for it in this change; assess the individual
+   device UX and run a Recorder/dashboard validation before adding a supported
+   category.
+5. The current leak estimate's `WATER`/`MEASUREMENT` combination is not a
+   valid Core 2026.7.3 pairing. When correcting it, preserve the entity's
+   unique ID and `m³` value but remove the unsupported device/state classes
+   until the API's temporal semantics justify a valid class. Do not create
+   statistics from the estimate in the meantime.
+
+The remaining evidence gate is the exact OCEA meaning, time basis, and update
+semantics of `fuiteEstimee`; its present source-specific estimate behavior is
+not enough to normalize it as an alert, index, or period total.
 
 ## Task 5 acceptance checklist
 

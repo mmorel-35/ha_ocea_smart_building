@@ -35,7 +35,7 @@ C4Component
   Container_Boundary(integration, "OCEA Smart Building custom integration") {
     Component(configFlow, "Config flow", "Home Assistant", "Validates credentials and manages account and dwelling configuration")
     Component(runtime, "Entry runtime", "Home Assistant", "Owns source adapters, coordinators, history workers, and unload cleanup")
-    Component(domainCore, "Domain core", "Pure Python package", "Defines meters, source references, measurement channels, measurements, alerts, and source-neutral rules")
+    Component(domainCore, "Domain core", "Separate Python package", "Defines meters, source references, measurement channels, measurements, alerts, and source-neutral rules")
     Component(application, "Application services", "Python", "Coordinates discovery, association, ingestion, selection, and scoped measurement snapshots")
     Component(sourcePorts, "Source ports", "Python protocols", "Expose pull-source and observation-ingestion contracts")
     Component(oceaAdapter, "OCEA adapter", "Existing OCEA client and typed models", "Fetches OCEA data and maps validated responses to source observations")
@@ -68,13 +68,14 @@ C4Component
   Rel(entities, coordinator, "Exposes selected state")
 ```
 
-The core and application components may be shipped as a separate pure-Python
-library so the Home Assistant integration remains a thin wrapper. The library
-must have no Home Assistant dependency. Home Assistant transport and lifecycle
-adapters stay in the integration. If source-specific parsing grows beyond a
-small boundary mapping, extract it into a source library rather than adding
-protocol state machines to the integration. The packaging and release contract
-for the core library must be decided before implementation.
+The source-neutral core and application rules will live in a separately
+maintained pure-Python package, not in Home Assistant integration modules. It
+has no Home Assistant dependency and is imported by the custom integration;
+it is a library, not a separately deployed service. Do not create the package
+or add a dependency until the domain model is ready for implementation. Keep
+OCEA authentication, Home Assistant lifecycle, coordinators, entity
+projection, MQTT subscriptions, and Recorder calls in their adapters. Any
+dependency introduction belongs in a standalone compatibility PR.
 
 ## Layers and responsibilities
 
@@ -155,13 +156,11 @@ quantity kind, value, explicit unit, and either a measurement time or a period.
 Optional source record IDs and quality facts may be included. It must not
 contain a raw MQTT payload, OCEA response, or HA entity object.
 
-`PullSource` is needed for OCEA's request/response data. The initial
-architecture does not require either direct MQTT subscription or an
-HA-entity-source adapter. Task 8 will inspect the actual `wmbusmeters`
-configuration and select one appropriate ingestion path; do not implement
-both by default. A future HA entity-source adapter would require explicit
-selection and state/registry lifecycle handling. Registry lookup alone is not
-a measurement source. No generic event bus is introduced.
+`PullSource` is needed for OCEA's request/response data. The selected future
+`wmbusmeters` path is a direct subscription through Home Assistant's native
+MQTT API; do not build a parallel HA-entity-source adapter. Task 8 must still
+verify the deployed topic and payload contract before implementation. Registry
+lookup alone is not a measurement source. No generic event bus is introduced.
 
 The Recorder adapter consumes normalized dated measurements and creates
 Home Assistant metadata/records. Its statistic ID formatter must distinguish
@@ -186,9 +185,10 @@ identity is a migration contract, not part of a source adapter.
   general-purpose measurement database without a demonstrated requirement.
 - Historical consumption remains in Home Assistant Recorder external
   statistics. Do not duplicate those measurements in a domain repository.
-- Alert/`AlertEvent` persistence and restart recovery remain an explicit
-  decision in [task 6](task-6-alerts-events.md); this architecture does not
-  promise a permanent alert ledger.
+- Persist only the validated source identity/status needed for idempotent alert
+  recovery across restarts, as specified in [task 6](task-6-alerts-events.md).
+  Home Assistant Recorder retains user-facing entity/event history; the
+  architecture does not promise a permanent domain alert ledger.
 - Never persist credentials, tokens, cookies, or raw authenticated payloads
   in the domain registry or history progress.
 
@@ -204,7 +204,7 @@ identity is a migration contract, not part of a source adapter.
 
 The domain core should remain synchronous and deterministic where possible.
 Async behavior belongs in the application ports and adapters that call OCEA,
-Home Assistant storage, or a later-selected push source.
+Home Assistant storage, or the future MQTT subscription.
 
 ## Main data flows
 
@@ -250,21 +250,20 @@ Recorder statistic series, not stored in a second measurement database.
 
 ### Future `wmbusmeters` ingestion
 
-Task 8 will inspect the deployed configuration and select one path: subscribe
-directly through Home Assistant's native MQTT API, or consume explicitly
-selected entities already created by MQTT Discovery. Neither path is a
-prerequisite of the initial OCEA architecture, and both must not be implemented
-by default. Whichever path is selected must validate the real source contract,
-map data into source references and normalized observations, preserve unload
-cleanup, and avoid ingesting the same producer twice. Task 4 records the
-trade-offs; no topic, entity, or payload contract is assumed here.
+Use one direct subscription through Home Assistant's native MQTT API. Validate
+the actual producer topic and payload, map only verified fields into source
+references and normalized observations, and release subscriptions on entry
+unload. Do not also ingest the producer's MQTT Discovery entities. This
+transport choice is settled; the deployment-specific topic, payload schema,
+unit/serial meanings, cadence, and availability remain evidence gates for
+task 8.
 
 ### Alert and Recorder flows
 
 - A source adapter maps only verified alert facts to `Alert` or `AlertEvent`.
   The application updates the domain snapshot; Home Assistant entity/event
   exposure follows the alert design in task 6. The current `fuiteEstimee`
-  behavior remains unchanged until its meaning and migration are decided.
+  behavior remains an estimate and is not promoted to an alert.
 - The history worker requests dated measurements for a source reference and
  period through `HistoricalMeasurementQuery`, which invokes the appropriate
  pull-source contract for its scope. It asks the Recorder adapter to publish
@@ -294,10 +293,11 @@ trade-offs; no topic, entity, or payload contract is assumed here.
    IDs (dwelling plus fluid), private progress, and five-hour polling. Do not
    migrate these IDs to domain identities until the meter/channel/dwelling
    mapping is defined and tested.
-6. **Choose the `wmbusmeters` path in task 8.** Inspect the actual deployment
-   and select direct subscription through Home Assistant's MQTT API or
-   explicitly selected upstream entities. Implement only the selected path;
-   preserve unload cleanup and keep unresolved meters out of entity exposure.
+6. **Implement the `wmbusmeters` path in task 8 only after verification.**
+   Use direct subscription through Home Assistant's MQTT API. Verify the
+   deployment contract first; preserve unload cleanup and keep unresolved
+   meters out of entity exposure. Do not ingest its Discovery entities in
+   parallel.
 7. **Remove legacy paths only after parity is demonstrated.** Keep compatibility
    bridges until tests prove equivalent setup, current readings, historical
    corrections, and unload behavior.
@@ -306,27 +306,28 @@ The source-specific multi-source policy, generalized resources, alert lifecycle,
 and MQTT configuration are intentionally detailed in tasks 4–6 and 8–9 rather
 than pre-empted here.
 
-## Decisions and items to confirm
+## Architecture decisions and evidence gates
 
-1. Adopt the Ports and Adapters boundary and the small set of ports above;
-   reject a generic framework or generic event bus.
-2. Keep stable `meter_id` as the physical identity and add a stable `channel_id`
-   to statistic identity only where independent registers/channels require
-   separate series. Preserve the current fluid-independent OCEA PDS IDs and
-   dwelling/fluid aggregate IDs until an explicit, tested migration maps every
-   existing series and progress key.
-3. Confirm whether the domain core is released as a separately versioned
-   Python library and how the integration pins it. A separate library improves
-   isolation and keeps HA-specific code thin, but adds a dependency, release,
-   CI, and HACS compatibility contract.
-4. Task 4 must define the source-selection policy before multiple sources are
-   allowed to drive the same entity.
-5. Task 8 must inspect the real `wmbusmeters` configuration and choose one
-   ingestion path. Verify that path's topic or entity selection, payload/state
-   schema, unit semantics, and availability behavior; no values are assumed
-   here.
-6. Task 6 must decide alert normalization and lifecycle before alert rules or
-   Home Assistant events are implemented.
+1. Use Ports and Adapters with explicit domain, application, source,
+   persistence, and Home Assistant boundaries. Do not add a generic framework
+   or internal event bus.
+2. The separate domain package defines opaque `meter_id`/`dwelling_id` values;
+   the integration's private registry adapter persists their associations.
+   Add `channel_id` only for independent registers. Source adapters retain
+   scoped references. Current entity and Recorder IDs remain compatibility
+   boundaries and require an explicit mapping before migration.
+3. Keep the domain core in a separate Python package with no Home Assistant
+   dependency. Create and pin that package only when the domain types and
+   behaviors are ready to implement; release dependency changes separately.
+4. Apply the per-resource/per-quantity selection policy from task 4; keep
+   observations with their source provenance and expose no value for an
+   unresolved conflict.
+5. Use direct subscriptions through Home Assistant's native MQTT API for the
+   future `wmbusmeters` adapter; do not ingest the same producer's Discovery
+   entities. **Evidence gate:** task 8 must verify topics, payload, identifier
+   semantics, units, cadence, and availability before implementation.
+6. Do not implement alert polling or local rules until task 6's read-only,
+   source-mapped alert contract and compatibility decisions are satisfied.
 
 ## Task 3 acceptance checklist
 
@@ -338,4 +339,5 @@ than pre-empted here.
 - [x] Any future direct MQTT path is constrained to Home Assistant's native
   subscription boundary, not a domain broker client.
 - [x] Patterns are selected or rejected with reasons.
-- [x] Migration stages preserve existing behavior and flag unresolved decisions.
+- [x] Migration stages preserve existing behavior and identify external
+  evidence gates.

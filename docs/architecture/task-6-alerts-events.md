@@ -107,8 +107,9 @@ alerts, each with its own observation. Do not discard a source report when
 correlation is uncertain.
 
 These are logical domain records, not a promise to persist every observation.
-Task 3 defines the initial persistence boundary; durable alert/event history
-and restart recovery remain open decisions in this task.
+Persist only the validated source identity/status needed for idempotent
+recovery across restarts. Do not retain a separate permanent `AlertEvent`
+ledger; Home Assistant Recorder provides user-facing entity/event history.
 
 The model must distinguish:
 
@@ -323,16 +324,11 @@ entity boundary for user-facing event exposure.
 
 ## Migration and compatibility
 
-1. Keep the existing binary-sensor unique ID as a compatibility projection,
-   but make the API-backed OCEA `Fuite` alert its future source of truth rather
-   than `estimated_leak > 0`. Never silently fall back to the estimate when the
-   alert API fails or is unauthorized. A successful complete response may
-   produce `off`; failure, incomplete data, or ambiguous meter association must
-   not. Document that existing Recorder history mixes the old projection with
-   the new source-backed state; do not reinterpret it as a complete alert log.
-   This is the recommended compatibility default. If mixed Recorder semantics
-   are unacceptable, introduce a new entity ID and deprecate the old entity
-   explicitly rather than silently changing its meaning.
+1. Keep the existing binary sensor's unique ID and estimate-derived meaning.
+   Do not repurpose its Recorder series as an API alert state. If validated API
+   alerts are implemented, expose their active state with a distinct stable
+   entity ID and emit lifecycle events through a small number of stable
+   per-dwelling event entities, not one entity per alert.
 2. Keep the numeric estimated-leak sensor separate from the alert lifecycle.
    Do not generate historical alerts from its numeric values without verified
    units, threshold meaning, and start/end semantics. Its existing
@@ -346,39 +342,51 @@ entity boundary for user-facing event exposure.
 4. Treat local acknowledgement as local state. Do not call or emulate a
    remote OCEA acknowledgement endpoint; no such write is supported by the
    repository's read-only policy.
-5. Decide the event-history retention and persistence contract before
-   implementation. HA event-entity state and Recorder history can support
-   automations and ordinary history, but do not by themselves promise an
-   indefinitely retained canonical alert ledger.
+5. Persist only the validated source identity/status needed to prevent
+   duplicate lifecycle events across restarts. Use HA Recorder for
+   user-facing event history; do not build a permanent canonical alert ledger.
 6. If new entities, actions, or services are eventually added, preserve
    translations, stable unique IDs, entry unload cleanup, and tests for
    idempotency, recovery, privacy, and lifecycle transitions.
 
-## Open decisions before implementation
+## Decisions and evidence gates
 
-1. Obtain representative authorized OCEA alert responses and verify stable
-   IDs, field meanings, date formats, wire units, completeness, and
-   account/dwelling scope. The supplied portal bundle documents UI calls and
-   formatting only; it is not a response fixture.
-2. Verify the exact meaning of `niveau`, `perteTotale`, `debitMoyen`,
-   `volumeDepassement`, and `seuil` before mapping them to normalized severity
-   or measurements.
-3. Verify authorization/role behavior for both dwelling and account-level
-   feeds. The portal UI's role check is not sufficient to infer Home Assistant
-   account permissions.
-4. Define source-specific deduplication guarantees and cross-source timestamp
-   tolerances from observed contracts; until then, cross-source correlation
-   remains conservative.
-5. Decide whether local acknowledgement is exposed through a dedicated action,
-   an entity control, or not at all. It must not be confused with remote
-   acknowledgement.
-6. Choose the canonical alert-history retention and persistence strategy
-   before promising recovery or indefinite history.
-7. Decide which verified alert severities, if any, warrant an optional
-   persistent notification; do not notify on every polling update.
-8. Confirm whether preserving the existing binary-sensor identity and mixed
-   Recorder history is acceptable, or whether the API-backed projection needs
-   a new entity ID with an explicit deprecation path.
+1. **Source of truth:** OCEA alert records are authoritative only after a
+   read-only adapter has validated their response contract. Until then,
+   `fuiteEstimee` remains a separate estimate and the current binary sensor
+   keeps its existing estimate-derived behavior.
+2. **Field mapping:** map a category, severity, amount, or timestamp only when
+   its wire field and units have been observed and validated. Portal labels
+   alone do not define API fields. Unknown categories remain source-specific;
+   never synthesize lifecycle dates or units.
+3. **Authorization:** enable only endpoints the configured resident account is
+   authorized to read. Do not infer access from the portal's role-specific UI.
+4. **Deduplication:** use a stable source alert ID scoped to the source instance
+   when one is verified. Without one, deduplicate only with a tested
+   source-local fingerprint over verified fields; do not correlate alerts
+   across OCEA and MQTT by matching text, value, or approximate time.
+5. **Acknowledgement:** no acknowledgement control is included in the initial
+   design. If later added, it is explicitly local-only and never calls or
+   implies an OCEA write.
+6. **Persistence:** do not promise a permanent alert ledger. On implementation,
+   persist only the minimal validated source IDs/status needed to avoid
+   duplicate lifecycle events across restarts; use Recorder for user-facing
+   entity/event history and respect its retention policy. Never store raw
+   authenticated responses.
+7. **Notifications:** disabled by default. If later offered, require explicit
+   user configuration and update a stable notification ID instead of notifying
+   on every poll.
+8. **Entity compatibility:** preserve the existing estimate sensor and binary
+   sensor IDs and meanings. Any API-backed alert state uses a new unique ID;
+   event entities are stable per dwelling and carry only safe normalized
+   attributes.
+
+The implementation evidence gate is a representative, authorized,
+non-sensitive set of alert responses that establishes available identity
+fields or a safe fallback fingerprint, field meanings, date formats, units,
+snapshot completeness, and account/dwelling permissions. Until that evidence
+exists, alert polling, category mapping, and event publication remain
+unimplemented.
 
 ## Task 6 acceptance checklist
 

@@ -169,11 +169,14 @@ Two approaches have different ownership:
   can suit independent meter entities, but does not associate them with OCEA
   dwellings or unify duplicate physical meters by itself.
 
-Either approach should reuse Home Assistant's MQTT integration instead of
-creating a second broker client. A direct-subscription design must wait for
-MQTT availability, validate JSON and field types, and release subscriptions
-on unload. Whether MQTT is required, how retained/offline messages affect
-availability, and how source identities map to devices remain open decisions.
+The target design selects direct subscription through Home Assistant's MQTT
+integration instead of creating a second broker client or consuming discovery
+entities. MQTT remains optional so OCEA-only installations continue to work;
+the eventual manifest should use `after_dependencies`. A direct-subscription
+adapter must wait for MQTT availability, validate JSON and field types, and
+release subscriptions on unload. The deployed topic, payload schema, unit and
+identifier semantics, cadence, and availability rules are evidence gates for
+task 8; they are not reasons to keep the ingestion-path decision open.
 
 The official [wmbusmeters README](https://github.com/wmbusmeters/wmbusmeters/blob/master/README.md)
 shows MQTT publication via a configured shell command using `mosquitto_pub`,
@@ -212,31 +215,26 @@ and tested; `quality_scale.yaml` marks that rule `done`, and
 `test_quality_scale.py` protects the status. Review the remaining statuses and
 their reasons rather than silently promoting them during the refactor.
 
-## Prioritized recommendations for task 2
+## Decisions carried into task 2
 
-1. **Keep the implemented Recorder identity explicit.** PDS series are
-   dwelling/PDS-scoped and fluid-independent; dwelling aggregates remain
-   dwelling- and fluid-scoped. Earlier PDS Recorder IDs are not renamed by the
-   current rebuild. Any later move to domain `meter_id`/`channel_id` needs a
-   tested mapping that preserves distinct quantities and private progress.
-   Keep entity unique IDs as a separate compatibility decision.
-2. **Separate source scope from physical identity.** Define source references
-   for account-, dwelling-, measurement-point-, meter-, or channel-scoped
-   observations. An OCEA PDS is a measurement point, not necessarily a
-   physical meter; preserve dwelling aggregate measurements without attaching
-   them to a meter.
-3. **Specify measurement semantics.** Define fluid/energy types, units,
-   consumption versus cumulative-index semantics, timestamps/timezone, missing
-   data, corrections, and handling of potentially overlapping dwelling and
-   per-meter totals.
-4. **Define alert normalization separately from readings.** Preserve the
-   distinction between an unknown estimate and no leak, and specify how
-   source-specific alerts map to a shared event lifecycle.
-5. **Choose one `wmbusmeters` ingestion path from the real deployment.** Inspect
-   its configuration and representative non-sensitive data; then select
-   direct native MQTT subscription or explicitly selected MQTT Discovery
-   entities. Do not make both paths prerequisites or implement both by
-   default; define validation and availability behavior and test unload/reload.
-6. **Keep the OCEA adapter boundary and quality gates intact.** Keep B2C/API
-   behavior isolated from the future domain model; update quality-scale status
-   and guarded tests whenever compliance changes.
+1. Keep the current OCEA Recorder contract: PDS statistic identity uses
+   `local_id` plus PDS and excludes fluid; dwelling aggregates remain
+   dwelling- and fluid-scoped. Do not merge either with a future physical
+   meter/channel identity without a tested migration.
+2. Keep source identity separate from physical identity. `local_id` identifies
+   an OCEA dwelling and the opaque string PDS ID identifies an OCEA measurement
+   point; neither is automatically a cross-source meter ID. Dwelling totals
+   remain separate measurements.
+3. Treat OCEA dated PDS and dwelling values as period consumption, keep the
+   two scopes separate, and do not add them because the API contract does not
+   prove they are disjoint. Normalize only verified fluid/unit mappings.
+4. Keep `fuiteEstimee` as an OCEA estimate, not an alert or local detection
+   rule. The alert endpoints remain unusable until representative authorized
+   responses establish their schema and permissions.
+5. If MQTT is implemented, use Home Assistant's native MQTT API for direct
+   ingestion as the initial design; do not add a second broker client or an
+   entity-source adapter in parallel. Verify the deployed `wmbusmeters`
+   contract before enabling subscriptions or matching.
+6. Preserve the existing B2C/API adapter, five-hour current-data polling,
+   diagnostics redaction, and quality-scale gates. New source-neutral behavior
+   must not weaken these boundaries.

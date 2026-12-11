@@ -315,11 +315,11 @@ models in this task:
 | `OCEAPds` / `OCEAMeter` | OCEA measurement-point source reference and optional evidence for a physical-meter/channel association; a PDS is not itself the internal meter ID |
 | `OCEADeviceData` | Optional physical characteristics and evidence for a source-reference association |
 | Dated PDS or dwelling consumption item | A source-provenanced `Measurement` attached to the matching measurement-point or dwelling reference |
-| `fuiteEstimee` | OCEA-specific estimate whose normalized meaning remains to be decided; do not conflate it with an `Alert` or the unimplemented OCEA alert endpoints |
+| `fuiteEstimee` | OCEA-specific estimate that remains source-specific until its unit and time semantics are verified; do not conflate it with an `Alert` or the unimplemented OCEA alert endpoints |
 
-The existing OCEA API models should continue to reflect the wire contract. A
-future architecture task can decide where normalization belongs and how to
-introduce the domain types without changing established behavior.
+The existing OCEA API models should continue to reflect the wire contract.
+Task 3 places source normalization in adapters and introduces domain types
+incrementally, without changing established behavior.
 
 ## Home Assistant external statistic identity
 
@@ -345,43 +345,62 @@ meter/channel or dwelling/resource identity. Preserve history and do not merge
 incompatible quantities. Keep fluid/resource metadata in the statistic
 contract; use separate stable series identities when necessary.
 
-## Open decisions
+## Decisions and evidence gates
 
-1. Should internal IDs be UUIDs persisted by the integration, or come from a
-   future shared registry? What migration strategy preserves IDs across
-   configuration changes?
-2. Which serial-number normalization is safe (case, whitespace, leading zeros),
-   and what evidence is sufficient for automatic matching? Until decided,
-   matching remains explicit and conservative.
-3. Does a source instance correspond to one OCEA account/config entry and one
-   `wmbusmeters` producer deployment, or are finer-grained instances needed?
-4. Which OCEA and MQTT devices expose independently identified registers or
-   channels? Assign a stable `channel_id` only where distinct statistical
-   series require it, and verify how each source maps to that identity.
-5. History now handles multiple non-overlapping OCEA occupation periods, but
-   does not establish physical meter moves. Is current dwelling association
-   sufficient, or must meter movement and installation dates be historized?
-6. Which canonical unit vocabulary and conversion rules should future
-   adapters use, especially when source units or resource semantics are
-   incomplete?
-7. Which source alert fields and lifecycle events can actually be observed?
-   How should future alert deduplication and Home Assistant exposure work?
-   Trigger rules are explicitly deferred to task 6.
-8. Does `fuiteEstimee` represent a measurement, an alert, or another source
-   concept, and what evidence is needed before normalizing it?
-9. Should the model retain conflicting observations from multiple sources as
-   first-class data, and what future policy (if any) selects values for
-   Home Assistant entities?
-10. Should the domain types live in the integration or in a separately
-   maintained library? Resolve this in the architecture task before adding
-   domain logic, keeping the Home Assistant integration a thin wrapper.
-11. Which source-reported PDS records correspond to stable physical-meter and
-    channel identities? A tested change has already made PDS statistic IDs
-    fluid-independent while retaining `local_id` and PDS identity; earlier
-    per-fluid Recorder IDs are not renamed. For a future domain identity,
-    define a mapping from every current statistic ID and private progress key
-    without combining independent registers, channels, resources, or dwelling
-    aggregates.
+1. **Internal identity:** assign opaque UUIDs to confirmed domain dwellings,
+   meters, and independent channels, and persist the registry across reloads.
+   Generate a source-reference lookup key from the source-instance ID, scope,
+   and exact external identifier; store only its digest in the registry.
+   Never derive a physical `meter_id` from a serial number or expose internal
+   IDs as OCEA identifiers.
+2. **Serial matching:** preserve the source value; comparison may apply Unicode
+   NFC and trim outer whitespace, but must preserve case, punctuation, and
+   leading zeroes unless that source documents other equivalences. Automatic
+   matching requires a verified serial field, a unique exact match, and no
+   conflicting manufacturer/model evidence. **Evidence gate:** the deployed
+   `wmbusmeters` driver and its serial-field semantics are not in this repo,
+   so automatic OCEA/MQTT matching stays disabled until verified.
+3. **Source instances:** one OCEA source instance belongs to the account
+   config entry and serves all dwelling subentries. One MQTT source instance
+   represents one configured producer deployment/topic namespace; separate
+   deployments get separate source IDs. Credentials and broker details remain
+   adapter configuration, not domain objects.
+4. **Channels:** create `channel_id` only when a source exposes a stable,
+   independently measured register/channel that needs its own series. Until
+   evidence says otherwise, each OCEA PDS remains a distinct measurement-point
+   reference; do not infer that a PDS is a physical meter or channel.
+5. **Meter movement:** an OCEA occupation period is not evidence that a
+   physical meter moved. Keep occupation bounds in history; introduce dated
+   source-to-meter associations only when source data confirms meter movement.
+   No meter-movement history is needed for the current OCEA-only behavior.
+6. **Resources and units:** use `water.cold`, `water.warm`, and
+   `energy.thermal` for current OCEA mappings. Current quantities are dated
+   period consumption in `m³` or `kWh`; no gas/electricity mapping or implicit
+   conversion is supported. Preserve source values and units until a
+   dimensionally valid conversion is explicitly tested.
+7. **Alerts:** the source-neutral `Alert`/`AlertObservation` model is the
+   target, but no OCEA alert fields are mapped yet. **Evidence gate:** add a
+   source mapping only after authorized response samples establish field
+   types, scope, dates, and permissions; task 6 defines the lifecycle policy.
+8. **`fuiteEstimee`:** retain it as an OCEA-specific estimated volume reading.
+   It does not create an alert or a locally detected leak. No source-neutral
+   alert or trigger meaning is assigned without further API evidence.
+9. **Conflicting observations:** retain source provenance and keep comparable
+   candidates distinct. Current values remain runtime snapshots; do not add a
+   general measurement database. Task 4's selection policy chooses only
+   compatible resource/quantity/unit/time candidates; unresolved equal-rank
+   conflicts produce no selected value.
+10. **Domain package:** implement substantial source-neutral association and
+   selection logic in a separately maintained, Home Assistant-independent
+   Python library. Do not create the package or add a dependency until the
+   model is ready for implementation; keep the custom integration as the
+   lifecycle and source adapter.
+11. **Recorder migration:** keep current PDS IDs based on `local_id` + PDS
+   without fluid and dwelling IDs based on dwelling + fluid. The prior
+   per-fluid PDS Recorder series are not renamed; current history is rebuilt
+   from OCEA. Any later domain/channel ID migration requires an explicit,
+   tested mapping for Recorder IDs and private progress, with no merging of
+   incompatible quantities.
 
 ## Task 2 acceptance checklist
 
@@ -395,4 +414,5 @@ contract; use separate stable series identities when necessary.
 - [x] Unmatched, ambiguous, and source-only information is retained.
 - [x] OCEA and `wmbusmeters` examples avoid treating wire payloads as the domain
   model.
-- [x] Open decisions and the boundary with implementation work are listed.
+- [x] Decisions and external evidence gates are separated from implementation
+  work.
