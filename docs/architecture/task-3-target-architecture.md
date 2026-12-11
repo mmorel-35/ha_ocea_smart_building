@@ -34,7 +34,7 @@ C4Component
 
   Container_Boundary(integration, "OCEA Smart Building custom integration") {
     Component(configFlow, "Config flow", "Home Assistant", "Validates credentials and manages account and dwelling configuration")
-    Component(runtime, "Entry runtime", "Home Assistant", "Owns source adapters, coordinators, history workers, and unload cleanup")
+    Component(runtime, "Entry runtime", "Home Assistant", "Owns source adapters, coordinators, ingestion callbacks, and unload cleanup")
     Component(domainCore, "Domain core", "Internal Python package", "Defines meters, source references, measurements, Alert, AlertObservation, AlertEvent, and source-neutral rules")
     Component(application, "Application services", "Python", "Coordinates discovery, association, ingestion, selection, and scoped measurement snapshots")
     Component(sourcePorts, "Application ports", "Python protocols", "Expose pull-source, direct observation-ingestion, and query contracts")
@@ -42,7 +42,7 @@ C4Component
     Component(mqttAdapter, "wmbusmeters adapter", "Home Assistant MQTT API", "Subscribes to verified producer topics and normalizes decoded observations")
     Component(registryPort, "Identity registry port", "Python protocol", "Loads and saves stable meter, channel, and source-reference identities")
     Component(storeAdapter, "Private persistence", "Home Assistant Store", "Persists identity/association mappings and minimal alert recovery state without credentials or raw payloads")
-    Component(coordinator, "HA coordinator", "DataUpdateCoordinator", "Publishes current meter, dwelling, and validated alert snapshots to entity platforms")
+    Component(coordinator, "HA coordinator", "DataUpdateCoordinator", "Stores Home Assistant-facing snapshots and notifies entity listeners")
     Component(history, "History adapter", "Recorder external statistics", "Backfills dated meter and dwelling measurements into compatible statistics")
     Component(entities, "Entity platforms", "Home Assistant entities", "Project selected meter/dwelling state and validated alert lifecycle with stable identities")
   }
@@ -57,9 +57,8 @@ C4Component
   Rel(runtime, homeAssistant, "Uses config-entry lifecycle and HTTP session")
   Rel(runtime, oceaAdapter, "Creates and owns")
   Rel(runtime, mqttAdapter, "Creates and owns when configured")
-  Rel(application, sourcePorts, "Uses pull-source contract")
+  Rel(application, sourcePorts, "Defines pull, ingestion, and query contracts")
   Rel(oceaAdapter, sourcePorts, "Implements pull-source contracts")
-  Rel(mqttAdapter, sourcePorts, "Calls application-owned ingestion contract")
   Rel(oceaAdapter, b2c, "Authenticates through", "HTTPS")
   Rel(oceaAdapter, oceaApi, "Fetches validated source data", "HTTPS/JSON")
   Rel(wmbusmeters, mqttBroker, "Publishes decoded messages")
@@ -69,11 +68,15 @@ C4Component
   Rel(application, registryPort, "Loads and saves identity associations")
   Rel(storeAdapter, registryPort, "Implements")
   Rel(storeAdapter, homeAssistant, "Persists private registry state")
-  Rel(runtime, application, "Configures and queries")
-  Rel(coordinator, application, "Reads meter snapshots")
+  Rel(mqttAdapter, runtime, "Delivers normalized observations to entry callback")
+  Rel(runtime, sourcePorts, "Calls application-owned ingestion contract")
+  Rel(runtime, application, "Composes and invokes application services")
+  Rel(application, runtime, "Returns ingestion result and exposes snapshots")
+  Rel(runtime, coordinator, "Publishes changed snapshots through native API")
+  Rel(coordinator, application, "Reads current snapshot on scheduled refresh")
   Rel(history, application, "Reads normalized dated measurements")
   Rel(history, homeAssistant, "Publishes external statistics")
-  Rel(entities, coordinator, "Exposes selected state")
+  Rel(coordinator, entities, "Notifies entity listeners")
 ```
 
 The source-neutral domain will initially be developed as an internal Python
@@ -102,7 +105,7 @@ contain OCEA-, MQTT-, or `wmbusmeters`-specific identifiers or payload fields.
 | Domain core | Task 2 entities, source scopes, measurement channels, value validation, measurement semantics, and explicit association state | Home Assistant imports, HTTP, config entries, MQTT topics, Recorder, credentials, or source payloads |
 | Application services | Orchestrating discovery/ingestion, resolving source references to domain scopes, requesting identity persistence, selecting observations, and producing meter/dwelling snapshots | Network calls, Home Assistant lifecycle, OCEA field names, MQTT JSON parsing, or entity state |
 | Source adapters | OCEA authentication/API calls and response mapping; future `wmbusmeters` MQTT subscription and payload normalization; validation of source contracts before mapping measurements or alerts | Assigning an uncertain physical identity or deciding a global source priority |
-| Persistence adapter | Stable meter/channel identities and source references; the complete persisted lifecycle of confirmed bindings (`confirmed`, `temporarily_unverifiable`, `invalidated`); and the minimal technical alert state needed for idempotent recovery | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, permanent `AlertObservation` / `AlertEvent` ledgers, raw alert payloads, or persistent unconfirmed radio candidates |
+| Persistence adapter | Stable meter/channel identities; source references according to the source-specific policy below; the complete persisted lifecycle of confirmed bindings; and minimal technical alert state for idempotent recovery | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, permanent `AlertObservation` / `AlertEvent` ledgers, raw alert payloads, or persistent unconfirmed radio candidates |
 | Home Assistant runtime | Config flow, entry/subentry lifecycle, async scheduling, `DataUpdateCoordinator`, platforms, diagnostics, and unload cleanup | Source-neutral business rules or implicit meter merges |
 | History/Recorder adapter | Historical OCEA backfill/corrections, dwelling aggregates, Recorder API calls, and compatible statistic series | Defining physical meter/channel identity or combining incompatible measurement series |
 
@@ -241,7 +244,7 @@ objects from task 2 and keep transport-specific shapes inside adapters.
 | --- | --- | --- |
 | `PullSource.discover()` | Application → OCEA adapter | Returns source references at their actual scopes and verified domain facts |
 | `PullSource.fetch_observations(reference, window)` | Application → OCEA adapter | Returns normalized observations with source provenance and explicit quantity/time semantics |
-| `ObservationIngestor.ingest(source_id, observations)` | A selected push-source adapter → application | Validates each observation's source scope and optional reference, persists justified identity changes, applies association and alert lifecycle rules, and emits an updated snapshot |
+| `ObservationIngestor.ingest(source_id, observations)` | Entry-runtime callback for a selected push source → application | Validates each observation's source scope and optional reference, persists justified identity changes, applies association and alert lifecycle rules, and returns the ingestion outcome |
 | `IdentityRegistry.load()` / `save(snapshot)` | Application → persistence adapter | Loads/saves one private snapshot containing stable meter/channel identities, source references/associations, and the minimal validated technical alert-recovery state |
 | `MeterQuery.snapshot(scope)` | HA coordinator → application | Returns a read-only, source-neutral current snapshot suitable for HA projection |
 | `HistoricalMeasurementQuery.fetch(source_reference, window)` | History worker → application/source port | Retrieves normalized dated measurements for the reference's actual scope (meter/PDS, dwelling, or a supported account) for backfill/correction; it does not rely on the current snapshot |
@@ -254,11 +257,132 @@ is normalized separately as an `AlertObservation` with its owning `source_id`,
 actual source scope, optional source reference and business context. Neither
 contract contains a raw MQTT payload, OCEA response, or HA entity object.
 
+### Ingestion authority and result
+
+`source_id` is the configured `DataSource` on whose behalf this ingestion is
+executed. It is the authoritative context for the call, not a value inferred
+from an external reference or a physical-meter identity. The application
+verifies that it identifies a configured `DataSource` and is the source
+associated with the invoking entry callback. Every observation must be
+attributable to that source. If an observation carries its own `source_id`, it
+must match the call's `source_id`; a `SourceReference`, when supplied, must
+resolve to the configured `DataSource` identified by that argument, whether or
+not the observation also carries a `source_id`. An observation with neither a
+matching `source_id` nor a resolvable reference, or with unknown,
+contradictory, or cross-source provenance, is rejected. The application never
+silently rewrites provenance or moves an observation to another source.
+
+The application, not the transport adapter, owns validation and business
+decisions after normalization. It verifies source/reference/context
+consistency, applies automatic-association gates and lifecycle transitions,
+checks association eligibility for current state, validates measurement
+resource/quantity/unit/period semantics, selects compatible measurements, and
+deduplicates or cautiously correlates alert observations. It stages accepted
+changes, persists only justified identity, association, or minimal
+alert-recovery changes, and commits them to the in-memory domain snapshot only
+after required persistence succeeds. If persistence fails, it discards the
+staged changes, retains the last accepted snapshot, and returns a processing
+error. An opaque
+`external_reference_id` and its scope remain source identity; neither is proof
+of a physical meter or a replacement for `meter_id`.
+
+The adapter validates the external transport contract, rejects malformed
+payloads, and normalizes only fields whose meaning is verified. It may report
+the source facts needed for automatic association, but it does not confirm
+that association or choose the final measurement source.
+
+The logical ingestion result distinguishes:
+
+| Result | Meaning | Coordinator action |
+| --- | --- | --- |
+| Accepted, published snapshot changed | At least one valid observation changes the Home Assistant-facing snapshot | Publish the refreshed snapshot |
+| Accepted, no published change | Valid input changes no projected state, even if technical bookkeeping was refreshed | Do not notify listeners |
+| One or more observations rejected | The result identifies rejected observations and sanitized reasons; valid observations in the same batch may still be accepted | Notify only if accepted observations changed the published snapshot |
+| Processing error | The application could not complete ingestion; the error is surfaced to the caller, not converted to a successful no-op | Do not publish a success-shaped snapshot |
+
+These outcomes are not mutually exclusive for a batch: accepted observations,
+rejections, and a published-state change can coexist. The result therefore
+reports rejected items separately from whether the published snapshot changed.
+No concrete Python result type or method signature beyond the existing
+`ingest(source_id, observations)` contract is prescribed here.
+
 `PullSource` is needed for OCEA's request/response data. The selected future
 `wmbusmeters` path is a direct subscription through Home Assistant's native
 MQTT API; do not build a parallel HA-entity-source adapter. Task 8 must still
 verify the deployed topic and payload contract before implementation. Registry
 lookup alone is not a measurement source. No generic event bus is introduced.
+
+### Asynchronous ingestion and coordinator notification
+
+The Home Assistant entry runtime composes the source callback, application,
+and existing `DataUpdateCoordinator`. For a pushed source, the transport
+adapter validates and normalizes a message, then passes its observations and
+configured `source_id` to the entry-runtime ingestion callback. That callback
+invokes the application contract. The application validates provenance and
+business rules, stages accepted changes, persists only justified technical
+state, and commits the in-memory changes only after required persistence
+succeeds. It returns the ingestion result; the runtime-owned callback obtains
+a fresh application snapshot and publishes it only when the result says the
+Home Assistant-facing state changed.
+
+For the target Core version, the runtime uses the native
+`DataUpdateCoordinator.async_set_updated_data(data)` API to set coordinator
+data and notify its registered entity listeners; it does not call
+`async_request_refresh()` merely to expose a snapshot already produced by
+ingestion. The method is present in
+[Home Assistant Core 2026.7.3](https://github.com/home-assistant/core/blob/2026.7.3/homeassistant/helpers/update_coordinator.py).
+It also resets the coordinator's next refresh countdown according to its
+configured `update_interval`; the existing five-hour interval value is not
+changed, and no competing timer is introduced. In practice, the next scheduled
+coordinator refresh is five hours after the latest coordinator update, including
+a pushed update; this is the native method's scheduling behavior, not a second
+polling policy. Coordinator notification is a Home Assistant projection
+concern only. It does not perform association, measurement validation, or
+source selection, and coordinator-wide update success does not replace
+per-source freshness and availability checks in the application snapshot.
+
+The adapter isolates failures per incoming message. An invalid payload or
+rejected observation is reported with a sanitized reason and does not cancel
+the MQTT subscription or prevent later messages from being processed. A
+processing error is surfaced and logged without raw payloads or account data;
+the last accepted snapshot remains in place and no coordinator notification is
+sent unless another accepted observation changed it. The entry runtime
+registers the subscription and callback cleanup with config-entry unload.
+
+```mermaid
+sequenceDiagram
+  participant Source as MQTT source
+  participant Adapter as wmbusmeters adapter
+  participant Runtime as Entry runtime callback
+  participant App as Application
+  participant Registry as IdentityRegistry
+  participant Coordinator as DataUpdateCoordinator
+  participant Entities as HA entity listeners
+
+  Source-->>Adapter: Message
+  Adapter->>Adapter: Validate contract and normalize verified fields
+  Adapter->>Runtime: Observations + configured source_id
+  Runtime->>App: ingest(source_id, observations)
+  App->>App: Validate provenance, business rules, and projected state
+  App->>App: Stage accepted changes
+  opt Justified identity or alert-recovery change
+    App->>Registry: Save private snapshot
+    Registry-->>App: Persistence result
+  end
+  App->>App: Commit accepted in-memory changes
+  App-->>Runtime: Ingestion result
+  alt Published snapshot changed
+    Runtime->>App: Read current snapshot
+    App-->>Runtime: Updated snapshot
+    Runtime->>Coordinator: async_set_updated_data(snapshot)
+    Coordinator-->>Entities: Notify listeners
+  else Accepted unchanged or observations rejected
+    Note over Runtime,Coordinator: Do not notify coordinator listeners
+  else Processing error
+    App-->>Runtime: Surface processing error
+    Runtime->>Runtime: Report sanitized error; keep subscription active
+  end
+```
 
 ### Measurement validation and selection
 
@@ -345,16 +469,40 @@ deletion is introduced.
 ## Persistence and restart guarantees
 
 - Persist stable domain identities (`meter_id`, `dwelling_id`, and any required
-  `channel_id`) and the lifecycle of explicit associations in the private
-  identity registry. OCEA source references may be persisted independently
-  when needed to preserve scope and provenance, including when they remain
-  `unestablished`; the initial design does not persist unmatched
-  `wmbusmeters` references or candidates. Do not persist a candidate
-  association or candidate proof for any reference that has never been
-  confirmed. For bindings that have been confirmed, persist `confirmed`,
-  `temporarily_unverifiable`, and `invalidated` states; an invalidated binding
-  remains invalidated after restart and is not recreated or reactivated
-  silently.
+  `channel_id`) and confirmed associations in the private identity registry.
+  Source-reference persistence follows the source-specific policy below. Never
+  persist an association candidate or candidate proof for a reference that has
+  never been confirmed.
+- For a confirmed binding, persist its complete lifecycle: `confirmed`,
+  `temporarily_unverifiable`, or `invalidated`. An invalidated binding remains
+  terminal after restart and is not recreated, revived, or reassigned silently.
+
+### SourceReference persistence policy
+
+Persisting `unestablished` OCEA references is specific to OCEA's role as the
+reference source for the dwelling inventory. The following policy applies to
+that first OCEA-reference / optional `wmbusmeters` enrichment design only:
+
+| Source reference | Association state | Persistence |
+| --- | --- | --- |
+| OCEA | `unestablished` | May persist the OCEA reference to preserve inventory provenance and scope; this does not persist an association candidate or candidate proof. |
+| OCEA | `confirmed` | Persist the reference with its binding and only the minimum evidence required to reverify it. |
+| OCEA | `temporarily_unverifiable` | Persist the reference and binding state with the minimum restart evidence. |
+| OCEA | `invalidated` | Persist the reference and terminal invalidation with the minimum evidence needed to prevent revival. |
+| `wmbusmeters` | No confirmed association | Do not persist the reference or radio record; keep it in memory only for discovery and automatic matching. |
+| `wmbusmeters` | Unconfirmed candidate or ambiguous match | Do not persist the reference, candidate, or candidate proof. |
+| `wmbusmeters` | `confirmed` | Persist the reference with its binding and only the minimum evidence required to reverify it. |
+| `wmbusmeters` | `temporarily_unverifiable` or `invalidated` after confirmation | Persist the confirmed binding's lifecycle state and minimum restart evidence; invalidation remains terminal. |
+
+This is not a universal policy for future `DataSource` types; define their
+reference-retention rules explicitly before enabling them. An opaque external
+reference and its source scope preserve provenance but never prove physical
+identity. A candidate does not become durable merely because a
+`SourceReference` exists in memory. Apply Task 4's automatic-only association
+gates and lifecycle: temporary source absence makes a confirmed binding
+`temporarily_unverifiable`, not `invalidated`, and no user choice or manual
+reconciliation is introduced.
+
 - For each persisted confirmed, temporary, or invalidated binding, retain the
   source reference IDs and scopes, the target `meter_id`/`channel_id`, lifecycle
   state, evidence state, last verification time, and a sanitized reason category
@@ -583,6 +731,13 @@ than pre-empted here.
    semantics, units, cadence, and availability before implementation.
 6. Do not implement alert polling or local rules until task 6's read-only,
    source-mapped alert contract and compatibility decisions are satisfied.
+7. For asynchronous ingestion, let the entry runtime forward normalized
+   observations to the application and publish only changed snapshots through
+   Core's existing `DataUpdateCoordinator.async_set_updated_data`. Do not add a
+   generic event bus or let the coordinator make domain decisions.
+8. Apply the source-specific `SourceReference` persistence table above only to
+   the initial OCEA-reference / optional `wmbusmeters` design. Define retention
+   explicitly for each future source before enabling it.
 
 ### External validation gates
 
@@ -620,3 +775,9 @@ source-neutral business rules above.
   evidence gates.
 - [x] External API and deployed-source uncertainties are separated from
   validated architecture decisions.
+- [x] Asynchronous ingestion, result handling, coordinator notification, and
+  callback/subscription cleanup are explicit and use the verified Core API.
+- [x] `source_id` authority, observation provenance validation, rejected
+  observations, and processing errors have distinct outcomes.
+- [x] `SourceReference` persistence is explicit per source and association
+  state, without generalizing the initial policy to future sources.
