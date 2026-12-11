@@ -13,6 +13,16 @@ The key distinction is between a source record and a physical meter. A source
 record can be retained as unresolved without creating a physical meter or
 exposing a Home Assistant device.
 
+## Current implementation boundary
+
+The code currently configures one OCEA account and independently managed
+dwelling subentries. Each dwelling's OCEA PDS records remain scoped to its
+`local_id`; the integration has no cross-source identity registry, MQTT
+ingestion, external-entity ingestion, or automatic meter association. OCEA PDS
+IDs are validated opaque strings, not radio serials. The history worker now
+handles multiple occupation periods for a dwelling, but this is temporal
+history handling, not multi-source meter identity or association.
+
 ## Identifiers and serial normalization
 
 ### Identifier roles

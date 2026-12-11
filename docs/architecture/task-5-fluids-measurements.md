@@ -47,7 +47,7 @@ quantity kind or unit by itself.
 | Resource code | Family / variant | Current OCEA evidence |
 | --- | --- | --- |
 | `water.cold` | water / cold | `EauFroide`, daily consumption in `m³` |
-| `water.hot` | water / hot | `EauChaude`, daily consumption in `m³` |
+| `water.warm` | water / warm | `EauChaude`, displayed as Warm water, daily consumption in `m³` |
 | `energy.thermal` | energy / thermal (heating) | `Cetc`, daily consumption in `kWh` |
 | `gas` | gas | Not established by current OCEA mappings |
 | `energy.electricity` | energy / electricity | Not established by current OCEA mappings |
@@ -185,10 +185,13 @@ Energy dashboard.
 ## Compatibility and statistic identity
 
 Current per-meter external statistic IDs are built from a hash of the dwelling
-`local_id` and PDS identifier, then a fluid key. Dwelling aggregate IDs are
-also fluid-scoped. The private history progress is keyed by the statistic ID.
-The existing leak sensor unique ID includes `local_id`, PDS identifier, and
-entity key; the device identifier includes `local_id` and PDS identifier.
+`local_id` and PDS identifier, without a fluid suffix. Dwelling aggregate IDs
+remain fluid-scoped. The PR #38 change removed the per-meter fluid suffix;
+history is rebuilt from the OCEA API under the new IDs, without renaming the
+previous per-fluid Recorder series. Private history progress is keyed by the
+current statistic ID. The existing leak sensor unique ID includes `local_id`,
+PDS identifier, and entity key; the device identifier includes `local_id` and
+PDS identifier.
 
 Preserve these IDs unless a migration is deliberately designed and tested.
 In particular:
@@ -216,11 +219,11 @@ aggregates remain dwelling-scoped and separate from meter series, with
 resource-specific identities.
 
 This is a target model, not an instruction to rewrite current IDs. The current
-`local_id`/PDS/fluid statistic IDs and their private progress keys remain
-unchanged until an explicit, tested migration maps every existing series to a
-meter/channel or dwelling/resource identity without merging incomparable
-quantities. Do not change statistic IDs merely to obtain a more uniform
-architecture.
+`local_id`/PDS per-meter IDs and `local_id`/fluid dwelling IDs, along with their
+private progress keys, remain the compatibility baseline. Any future migration
+to meter/channel or dwelling/resource identities must map every current series
+without merging incomparable quantities. Do not change statistic IDs merely
+to obtain a more uniform architecture.
 
 Home Assistant can continue statistics across compatible unit changes, but
 incompatible units or a changed measurement meaning can stop or corrupt a
@@ -254,8 +257,9 @@ remain unnormalized until evidence is available.
 ## Open decisions before implementation
 
 1. Define the stable meter/channel identity for each statistical series and a
-   complete migration mapping from existing statistic/progress keys before
-   changing any ID.
+   complete migration mapping from current statistic/progress keys before any
+   future change. The per-meter fluid-suffix migration is already implemented;
+   earlier per-fluid series are not renamed.
 2. Verify actual payloads, units, and temporal semantics before adding gas,
    electricity, flow, power, or temperature to an OCEA/MQTT source adapter.
 3. Decide whether future native entities should expose source intervals,

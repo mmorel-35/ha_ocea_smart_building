@@ -259,7 +259,7 @@ def _statistic_id(key: str, fluid: str) -> str:
 
 
 def _meter_statistic_id(local_id: str, meter: OCEAMeter) -> str:
-    """Return the Recorder ID of a PDS consumption series."""
+    """Return the fluid-independent Recorder ID of a dwelling PDS series."""
     return f"{DOMAIN}:{_history_id(local_id, meter)}_consumption"
 
 

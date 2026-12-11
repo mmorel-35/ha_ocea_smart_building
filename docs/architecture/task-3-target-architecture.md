@@ -13,6 +13,19 @@ coordinators, entities, Recorder, and its MQTT subscription API. Source-neutral
 business rules must not depend on Home Assistant, OCEA wire models, or MQTT
 topics.
 
+## Current implementation baseline
+
+The current integration has an account config entry with one subentry and
+runtime per configured OCEA dwelling. Each dwelling has its own coordinator
+and history worker; no source-neutral domain core, identity registry,
+cross-source selection policy, or MQTT/entity-source adapter exists yet.
+Diagnostics are implemented with redaction. History validates multiple
+non-overlapping OCEA occupation periods, tracks progress and retries per
+period, skips vacancies, and publishes them into the same series for a given
+dwelling/PDS. PDS statistic IDs hash `local_id` and the PDS ID without a fluid
+suffix; dwelling aggregates remain fluid-scoped. The architecture below is a
+target proposal and does not describe already implemented domain abstractions.
+
 ## Recommended architecture
 
 ```mermaid
@@ -106,17 +119,18 @@ for the core library must be decided before implementation.
   entry unload.
 - `DataUpdateCoordinator` is the Home Assistant-facing snapshot boundary.
   Polling remains at the existing five-hour interval for current OCEA data;
-  history remains an independent worker. Current meter and dwelling values are
-  runtime snapshots rebuilt from their sources after reload; the domain does
-  not need a durable measurement database.
+  history remains an independent worker that synchronizes each validated
+  occupation period and leaves vacancies unqueried. Current meter and dwelling
+  values are runtime snapshots rebuilt from their sources after reload; the
+  domain does not need a durable measurement database.
 - Entity platforms map snapshots to Home Assistant states and device
   information. Existing entity unique IDs remain unchanged during the first
   migration step.
 - The history adapter supports both PDS-scoped meter history and dwelling
-  aggregates. Its query and statistic identity preserve that scope. Per-meter
-  statistics use `meter_id` when one compatible series exists and include a
-  stable `channel_id` when independent registers/channels need separate
-  series. Do not change existing statistic IDs without a defined migration.
+  aggregates. Current PDS statistic IDs hash `local_id` and PDS ID without
+  fluid; dwelling aggregate IDs remain dwelling- and fluid-scoped. The target
+  domain may later use `meter_id` and, where needed, `channel_id`, but that
+  requires a tested mapping from current Recorder IDs and private progress.
 - Diagnostics may report adapter availability and sanitized lifecycle status;
   they must not expose credentials, tokens, resident/dwelling identifiers, or
   raw payloads.
@@ -152,9 +166,11 @@ a measurement source. No generic event bus is introduced.
 The Recorder adapter consumes normalized dated measurements and creates
 Home Assistant metadata/records. Its statistic ID formatter must distinguish
 meter series from dwelling aggregate series and use a `channel_id` when
-independent meter registers/channels require it. The precise mapping from
-current statistic IDs and private history progress to any future identity is a
-migration contract, not part of a source adapter.
+independent meter registers/channels require it. The current PDS series are
+identified by the OCEA dwelling/PDS pair and exclude fluid from the statistic
+ID; dwelling aggregates remain dwelling/fluid-scoped. The precise mapping
+from those current IDs and private history progress to any future domain
+identity is a migration contract, not part of a source adapter.
 
 ## Persistence and restart guarantees
 
@@ -252,9 +268,11 @@ trade-offs; no topic, entity, or payload contract is assumed here.
 - The history worker requests dated measurements for a source reference and
  period through `HistoricalMeasurementQuery`, which invokes the appropriate
  pull-source contract for its scope. It asks the Recorder adapter to publish
- the normalized results. Corrections and resume cursors remain supported.
- Existing external statistic IDs are preserved unless a separately defined
- migration explicitly maps them; the core never calls Recorder directly.
+ the normalized results. Corrections and resume cursors remain supported;
+ separate OCEA occupation periods still contribute to the same current
+ dwelling/PDS series. Existing external statistic IDs are preserved unless a
+ separately defined migration explicitly maps them; the core never calls
+ Recorder directly.
 
 ## Migration from the current architecture
 
@@ -272,9 +290,10 @@ trade-offs; no topic, entity, or payload contract is assumed here.
    refactor.
 5. **Bridge Home Assistant projections.** Feed the coordinator and history
    worker from domain snapshots. Preserve existing entity unique IDs,
-   meter and dwelling aggregate statistics, statistic IDs, and five-hour
-   polling. Do not migrate statistic IDs or private progress until the
-   meter/channel/dwelling mapping is defined and tested.
+   current PDS IDs (`local_id` plus PDS, without fluid), dwelling aggregate
+   IDs (dwelling plus fluid), private progress, and five-hour polling. Do not
+   migrate these IDs to domain identities until the meter/channel/dwelling
+   mapping is defined and tested.
 6. **Choose the `wmbusmeters` path in task 8.** Inspect the actual deployment
    and select direct subscription through Home Assistant's MQTT API or
    explicitly selected upstream entities. Implement only the selected path;
@@ -293,8 +312,9 @@ than pre-empted here.
    reject a generic framework or generic event bus.
 2. Keep stable `meter_id` as the physical identity and add a stable `channel_id`
    to statistic identity only where independent registers/channels require
-   separate series. Preserve current statistic IDs until an explicit,
-   tested migration maps every existing series and progress key.
+   separate series. Preserve the current fluid-independent OCEA PDS IDs and
+   dwelling/fluid aggregate IDs until an explicit, tested migration maps every
+   existing series and progress key.
 3. Confirm whether the domain core is released as a separately versioned
    Python library and how the integration pins it. A separate library improves
    isolation and keeps HA-specific code thin, but adds a dependency, release,

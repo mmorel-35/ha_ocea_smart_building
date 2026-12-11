@@ -7,14 +7,14 @@ for the architecture roadmap.
 
 ## Audit basis
 
-The working branch is based on `main`; the PRs remain open on GitHub and their
-commits are not included in this branch. As requested, this audit considers
-their proposed changes in
-[PR #7](https://github.com/Triskae/ha_ocea_smart_building/pull/7),
-[PR #31](https://github.com/Triskae/ha_ocea_smart_building/pull/31), and
-[PR #35](https://github.com/Triskae/ha_ocea_smart_building/pull/35) as
-architectural context. The PR notes below distinguish proposed behavior from
-code present on this branch. Refresh this section when the PRs are resolved.
+This audit follows the implementation in the current worktree, which includes
+`upstream/main` and the changes from
+[PR #37](https://github.com/Triskae/ha_ocea_smart_building/pull/37),
+[PR #38](https://github.com/Triskae/ha_ocea_smart_building/pull/38), and
+[PR #39](https://github.com/Triskae/ha_ocea_smart_building/pull/39). Those
+changes are treated as code present here even if their GitHub review status
+has not changed. The audit distinguishes implemented behavior from the
+source-neutral architecture proposals in tasks 2–6.
 
 ## Module and responsibility map
 
@@ -23,13 +23,13 @@ code present on this branch. Refresh this section when the PRs are resolved.
 | [`__init__.py`](../../custom_components/ocea_smart_building/__init__.py) | Account entry lifecycle, shared session/client, dwelling runtimes, platform forwarding, migrations, and cleanup. |
 | [`config_flow.py`](../../custom_components/ocea_smart_building/config_flow.py) | Credential validation, account and dwelling setup, reauthentication, reconfiguration, and dwelling selection. |
 | [`coordinator.py`](../../custom_components/ocea_smart_building/coordinator.py) | OCEA PDS/device discovery, five-hour current-data polling, reading normalization, and update errors. |
-| [`history.py`](../../custom_components/ocea_smart_building/history.py) | Independent worker for dated dwelling/PDS readings, private progress storage, retries, corrections, and external Recorder statistics. |
-| [`entity.py`](../../custom_components/ocea_smart_building/entity.py), [`sensor.py`](../../custom_components/ocea_smart_building/sensor.py), [`binary_sensor.py`](../../custom_components/ocea_smart_building/binary_sensor.py) | Stable meter/device identity and OCEA estimated-water-leak entities. |
+| [`history.py`](../../custom_components/ocea_smart_building/history.py) | Independent worker for dated dwelling/PDS readings across occupation periods, per-period private progress, retries, corrections, and external Recorder statistics. |
+| [`entity.py`](../../custom_components/ocea_smart_building/entity.py), [`sensor.py`](../../custom_components/ocea_smart_building/sensor.py), [`binary_sensor.py`](../../custom_components/ocea_smart_building/binary_sensor.py) | Stable meter/device identity, numeric OCEA leak estimates, and the estimate-derived binary leak indicator. |
+| [`diagnostics.py`](../../custom_components/ocea_smart_building/diagnostics.py) | Account and per-dwelling diagnostics with Home Assistant redaction of credentials, dwelling/PDS IDs, serials, and location. |
 | [`presentation.py`](../../custom_components/ocea_smart_building/presentation.py), [`system_health.py`](../../custom_components/ocea_smart_building/system_health.py) | Dwelling labels and integration reachability/runtime health reporting. |
 | [`ocea/`](../../custom_components/ocea_smart_building/ocea/) | Browser-compatible B2C authentication, async API client, typed OCEA models, and errors; the caller owns the injected HTTP session. |
 | [`const.py`](../../custom_components/ocea_smart_building/const.py), translations | Fluid metadata, units, entity/config-flow strings, and English/French translations. |
 | [`docs/api/`](../api/), [`scripts/`](../../scripts/), [`tests/`](../../tests/) | API contract/fixtures, coverage and fixture validators, and integration behavior tests. |
-| `diagnostics.py` (PR #7 proposal) | Would provide redacted config-entry diagnostics; it is not present on this branch. |
 
 ## OCEA data flow
 
@@ -61,15 +61,27 @@ individual meter read does not discard other meter or dwelling readings.
 Malformed or incomplete data is not treated as zero, and raw account data is
 not logged.
 
-## History change proposed by PR #31
+The API reference is structural documentation, not a captured account response.
+The current OpenAPI work clarifies known fields, descriptions, and enumerated
+values and tests those contracts; unobserved server behavior remains explicitly
+unknown.
 
-The code on `main` currently backfills in chunks of up to 90 days. PR #31
-proposes inclusive requests ending at each calendar-year boundary or the last
-completed day, with a persisted per-series cap that adapts after HTTP 413 while
-keeping the calendar boundary. It treats a legacy persisted 90-day default as
-uncapped. This audit considers that proposed behavior as the post-merge context;
-the maximum period accepted by OCEA remains empirical and must not be inferred
-from the larger client-side range.
+## History synchronization and occupation periods
+
+The history worker validates and sorts the OCEA occupation periods for each
+dwelling. It skips unoccupied gaps, honors inclusive end dates, caps requests
+at the last completed local day, and keeps each occupation period's cursor,
+retry state, and adaptive request limit in the private store. Separate
+occupation periods still publish into the same dwelling/PDS statistic series;
+their stable opaque period keys do not depend on the date of retrieval.
+
+Requests use inclusive calendar-year boundaries. If OCEA returns HTTP 413,
+the worker reduces and persists that series' technical request range without
+changing the calendar boundary. A legacy stored 90-day limit is treated as
+uncapped. Completed history is periodically rechecked for corrections, and a
+failed period or series does not block the others. The server's maximum
+accepted range remains empirical and is not inferred from the client-side
+calendar-year window.
 
 ## Meters, fluids and measurements
 
@@ -80,7 +92,7 @@ established physical-meter identity. The coordinator matches device data by
 `pdsId`; if device metadata is unavailable, the PDS can still be represented.
 There is no source-neutral physical-meter model or cross-source matching key.
 
-The current supported-fluid map distinguishes cold water (`EauFroide`), hot
+The current supported-fluid map distinguishes cold water (`EauFroide`), warm
 water (`EauChaude`), and CETC heating (`Cetc`). It centralizes API units,
 dashboard keys, statistics keys and units, labels, and leak-entity support.
 The map enables water-leak entities for the two water fluids, not CETC.
@@ -100,25 +112,22 @@ Consumption history is imported through Home Assistant Recorder's
 external-statistics API; it is not exposed as a stateful consumption sensor.
 Daily amounts are published with running sums and unit classes derived from
 fluid metadata (water in m³, CETC heating in kWh). Dwelling and PDS series have
-separate statistic IDs. Their identity hashes the dwelling ID and, for PDS
-history, the PDS ID, then appends the fluid key. The private Store is keyed by
-a dwelling-ID hash and holds progress by statistic ID. Removing an entry
-removes its private cache but leaves Recorder statistics intact.
+separate statistic IDs. A PDS statistic ID hashes `local_id` and the PDS ID
+but no longer includes a fluid suffix; a dwelling aggregate remains
+dwelling- and fluid-scoped. The change from per-fluid PDS IDs is recorded in
+the changelog, and the worker rebuilds the new series from OCEA history rather
+than renaming prior Recorder series. The private Store is keyed by a dwelling
+ID hash and holds progress by statistic ID. Removing a dwelling removes its
+private cache but leaves Recorder statistics intact.
 
-Entity unique IDs include the OCEA dwelling and PDS identifiers, while
-statistic IDs also depend on `fluid_key`; both are compatibility boundaries.
-PR #35 changes water keys from `cold_water`/`hot_water` to `water`/`warm_water`.
-If merged, this changes generated statistic IDs for existing water series. The
-PR updates code and tests but does not add a Recorder statistic-ID migration.
-An earlier proposal to base every meter-level statistic on `meter_id` alone is
-superseded: a physical meter can have independent registers/channels that
-require separate series. The stable physical `meter_id` remains distinct from
-source PDS identity, while a stable `channel_id` is included when needed to
-distinguish series. Dwelling aggregates remain separate at dwelling scope.
-Current statistic IDs and private progress keys are not changed until an
-explicit migration maps each existing series without combining incompatible
-quantities. Legacy consumption-sensor Recorder history is also not migrated
-into the external statistics.
+Entity unique IDs include the OCEA dwelling and PDS identifiers and remain a
+separate compatibility boundary. Water dashboard/fluid keys are `water` and
+`warm_water`; PDS statistics no longer append those keys. The target model
+still distinguishes a future physical `meter_id` and optional `channel_id`
+from the OCEA PDS reference. Dwelling aggregates remain separate at dwelling
+scope. The prior Recorder series are not renamed by the current change, and
+legacy consumption-sensor Recorder history is not migrated into external
+statistics.
 
 The API inventory also discovers account-level threshold-alert endpoints and
 dwelling current/completed-alert endpoints
@@ -193,32 +202,24 @@ validation, OCEA-client coverage, Ruff, strict mypy for `ocea/`, compilation,
 JSON validation, and patch formatting. `test_settings.py` checks important CI
 and release workflow contracts.
 
-The current `todo` rules on `main` are `config-flow-test-coverage`,
-`log-when-unavailable`, `test-coverage`, `diagnostics`, `dynamic-devices`,
+The current `todo` rules are `config-flow-test-coverage`,
+`log-when-unavailable`, `test-coverage`, `dynamic-devices`,
 `exception-translations`, `icon-translations`, `repair-issues`, `stale-devices`,
 and `strict-typing`. The YAML comments identify incomplete config-flow coverage,
 missing availability-transition logging, reload-required meter discovery, and
-incomplete repair coverage for account conflicts. These statuses and their
-reasons should be reviewed rather than silently promoted during the refactor.
-When evaluating the three open PRs as already merged, account for PR #7's
-proposed transition of `diagnostics` to `done`; the other listed `todo` rules
-are unchanged by the reviewed PRs.
-
-PR #7 proposes diagnostics tests and changes the diagnostics quality-scale
-rule from `todo` to `done`. Its proposed snapshot includes account/session,
-coordinator, and history-worker status and redacts email, password,
-dwelling/PDS IDs, serial number, and location. Until merged, diagnostics are
-absent from this branch and the quality-scale status remains `todo`.
+incomplete repair coverage for account conflicts. Diagnostics are implemented
+and tested; `quality_scale.yaml` marks that rule `done`, and
+`test_quality_scale.py` protects the status. Review the remaining statuses and
+their reasons rather than silently promoting them during the refactor.
 
 ## Prioritized recommendations for task 2
 
-1. **Preserve statistics identity until migration is defined.** Distinguish a
-   stable physical `meter_id` from a per-register/channel `channel_id`; use
-   both for separate series where necessary. Keep dwelling aggregates
-   dwelling-scoped. Preserve existing Recorder IDs and private progress until
-   a tested migration maps every series. Resolve PR #35's `fluid_key` change
-   in that context rather than treating it as harmless terminology. Keep
-   entity unique IDs as a separate compatibility decision.
+1. **Keep the implemented Recorder identity explicit.** PDS series are
+   dwelling/PDS-scoped and fluid-independent; dwelling aggregates remain
+   dwelling- and fluid-scoped. Earlier PDS Recorder IDs are not renamed by the
+   current rebuild. Any later move to domain `meter_id`/`channel_id` needs a
+   tested mapping that preserves distinct quantities and private progress.
+   Keep entity unique IDs as a separate compatibility decision.
 2. **Separate source scope from physical identity.** Define source references
    for account-, dwelling-, measurement-point-, meter-, or channel-scoped
    observations. An OCEA PDS is a measurement point, not necessarily a

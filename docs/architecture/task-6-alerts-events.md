@@ -1,10 +1,11 @@
 # Task 6 — Unified alerts and events
 
 This document designs a source-independent alert lifecycle and Home Assistant
-exposure. OCEA's alert API is the authoritative source for OCEA-reported
-incidents; the current estimate-based binary sensor is a transitional
-projection, not the long-term alert detector. This document does not implement
-API polling, local alert rules, or new entities.
+exposure. OCEA's alert API is the intended source of truth for OCEA-reported
+incidents once its response contract is validated and ingestion is implemented;
+the current estimate-based binary sensor is only a projection, not the
+long-term alert detector. This document does not implement API polling, local
+alert rules, or new entities.
 
 ## Evidence and current behavior
 
@@ -81,6 +82,12 @@ rules.
 The repository's [read-only policy](../api/READ_ONLY_POLICY.md) excludes
 server-side alert acknowledgement, closure, or deletion. A future local
 acknowledgement must not be presented as an OCEA acknowledgement.
+
+Config-entry diagnostics are implemented separately from alert ingestion. They
+report account, per-dwelling coordinator, and history status; Home Assistant
+redacts credentials, dwelling/PDS IDs, serial numbers, and location. The
+diagnostics payload does not include an alert lifecycle because alert records
+are not currently ingested.
 
 ## Domain model
 
@@ -297,7 +304,7 @@ event, a user notification, and diagnostics. They should not be conflated.
 | Event entity | Expose lifecycle occurrences such as alert opened/resolved through a small number of stable entities per scope or meter, not one entity per alert. Use custom event types and safe attributes. | Core has no general alert event device class. `EventEntity` represents momentary occurrences and restores its last event; it is not a permanent alert store. Use standard event types only when their semantics match. |
 | Persistent notification | Optional user-facing message for a verified, actionable alert, preferably controlled by a user-facing policy. | Use a stable `notification_id` to update rather than duplicate. Dismissal is not alert acknowledgement or resolution; do not emit one notification on every poll. |
 | Recorder history | Preserve state changes from existing entities and record new stable entity/event-entity states. | Recorder history follows its retention policy; it is not a guaranteed permanent domain event log. Do not infer exact alert start/end times from old binary sensor states. |
-| Diagnostics | Provide sanitized counts, normalized categories/states, last successful retrieval, and non-sensitive processing errors. | Redact credentials and omit raw payloads, personal/location details, OCEA identifiers, and serial numbers. Diagnostics are not the alert history. |
+| Config-entry diagnostics | Existing handler reports sanitized account, per-dwelling coordinator, and history status. Future alert ingestion may add safe normalized counts or error categories. | Home Assistant redacts credentials, OCEA identifiers, serials, and location; do not include raw payloads. Diagnostics are not the alert history. |
 
 The Core 2026.7.3 [`EventEntity`](https://github.com/home-assistant/core/blob/2026.7.3/homeassistant/components/event/__init__.py)
 is a `RestoreEntity` that exposes the last event type and attributes. The

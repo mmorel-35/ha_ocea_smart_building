@@ -59,8 +59,9 @@ C4Component
     Component(configFlow, "Config flow", "config_flow.py", "Validates credentials and manages setup, reauthentication, and reconfiguration")
     Component(entrySetup, "Entry lifecycle", "__init__.py", "Creates account-scoped client resources and per-dwelling coordinators and history managers")
     Component(coordinator, "Data update coordinator", "coordinator.py", "Discovers meters, polls OCEA, and normalizes typed readings")
-    Component(history, "History manager", "history.py", "Owns its background worker, backfills dwelling and PDS statistics, and updates corrected readings independently of current-data polling")
-    Component(entities, "Entity platforms", "sensor.py, binary_sensor.py, entity.py", "Expose water leak estimates and alerts")
+    Component(history, "History manager", "history.py", "Owns its background worker, synchronizes occupation periods into dwelling and PDS statistics, and updates corrections independently of current-data polling")
+    Component(entities, "Entity platforms", "sensor.py, binary_sensor.py, entity.py", "Expose OCEA leak estimates and their binary leak indication")
+    Component(diagnostics, "Config-entry diagnostics", "diagnostics.py", "Returns account, coordinator, and history status with sensitive fields redacted")
     Component(apiClient, "OCEA API client and models", "ocea/client.py, ocea/models.py", "Makes asynchronous API requests and validates response shapes")
     Component(authentication, "B2C authentication", "ocea/auth.py", "Performs browser-compatible authorization, PKCE, and token refresh")
   }
@@ -79,6 +80,7 @@ C4Component
   Rel(apiClient, oceaApi, "Reads resident and consumption endpoints", "HTTPS/JSON")
   Rel(coordinator, entities, "Publishes normalized coordinator data")
   Rel(entrySetup, history, "Starts; invokes stop on entry unload")
+  Rel(homeAssistant, diagnostics, "Requests redacted config-entry diagnostics")
   Rel(history, coordinator, "Reads current validated readings without scheduling from refreshes")
   Rel(history, apiClient, "Fetches dated PDS and dwelling readings")
   Rel(history, homeAssistant, "Imports external Recorder statistics")
@@ -139,6 +141,12 @@ instants, while history uses the calendar dates written by the API for occupatio
 start and end. Meter installation dates retain their existing calendar-date
 interpretation.
 
+The resident model groups occupation records by `local_id`. History validates
+and sorts each dwelling's periods, rejects overlaps, honors inclusive end dates,
+and does not request consumption during vacant gaps. Each occupation period has
+independent persisted progress and retry state, while all periods for the same
+dwelling/PDS continue to contribute to the same external-statistics series.
+
 The coordinator ignores individual consumption readings with invalid or
 missing dates or values, warns without logging their contents, and aggregates
 the remaining values. A partial total can understate actual consumption; a
@@ -181,12 +189,13 @@ dwelling. A failed initial discovery is retried by that dwelling's coordinator,
 without blocking other dwellings; its entities are added when discovery succeeds.
 If every configured dwelling fails its first refresh, Home Assistant retries
 the account setup instead of waiting for the normal polling interval.
-The coordinator then fetches dwelling totals and each discovered
-meter's current-month historical readings on the five-hour interval; these are
-not real-time measurements. Entity platforms
-expose leak estimates and alerts to Home Assistant, while each history manager
-imports dated water and CETC PDS readings and separate dwelling water and CETC
-readings as external statistics.
+The coordinator then fetches dwelling totals and each discovered meter's
+current-month readings on the five-hour interval; these are not real-time
+measurements. Entity platforms expose numeric leak estimates and an
+estimate-derived binary leak indication, not OCEA alert records. Each history
+manager imports dated water and CETC PDS readings and separate dwelling water
+and CETC readings as external statistics across the validated occupation
+periods.
 A v1 upgrade does not recreate the former consumption sensors or migrate their
 Recorder history into the external statistics; existing Recorder data is not
 explicitly deleted. Dashboards and automations using those sensors need updating.
@@ -212,16 +221,19 @@ reporting “no leak.”
 Current-month requests and historical timestamps use `Europe/Paris` as the
 integration's calendar convention, independent of Home Assistant's configured
 timezone. The actual timezone of OCEA's daily aggregation is not established.
-For a PDS, the identity key hashes the dwelling ID and PDS ID; for a dwelling,
-it hashes the dwelling ID alone. Each external statistic ID combines that key
-with the supported fluid's `fluid_key` and a `consumption` suffix. The IDs do
-not depend on the config-entry ID, cache generation, history start date, device
-serial number or timezone. The private Store uses a hash of the dwelling ID in its storage key and indexes
-each series' progress and daily values by its full statistic ID. This keeps
-cache identity stable when config entries are reorganized without placing a
-resident identifier in the Store key. Dwelling water and CETC history requests start at the later of
-the active occupation and the earliest valid installation date among the
-discovered meters of that fluid.
+For a PDS, the identity key hashes the dwelling ID and PDS ID; its statistic ID
+does not include a fluid suffix. A dwelling statistic hashes the dwelling ID
+and includes the supported fluid's `fluid_key`. Neither form depends on the
+config-entry ID, cache generation, history start date, device serial number,
+or timezone. The per-PDS fluid-suffix removal is an explicit identity change:
+older per-fluid Recorder series are not renamed, and the worker rebuilds
+history under the current PDS ID from OCEA data. The private Store uses a hash
+of the dwelling ID in its storage key and indexes progress by the full current
+statistic ID. For each occupation period, PDS history starts no earlier than
+the meter installation date; dwelling history starts no earlier than the
+earliest valid installation date among discovered meters of that fluid.
+Closed occupation end dates are inclusive, and current requests stop at the
+last completed day.
 The coordinator retains one selected device per PDS, so other devices returned
 for the same PDS are not considered. Missing or invalid installation dates are
 warned about; with partially valid dates the minimum of those dates is used, which
@@ -240,10 +252,11 @@ The history manager owns its background task, separate from the five-hour data
 coordinator. Entry setup starts the manager and registers `async_stop()` for
 entry unload; `async_stop()` cancels and awaits its worker. The worker uses Home
 Assistant's background-task API, which also cancels it during Home Assistant
-shutdown. It backfills inclusive periods through the end of each calendar year,
-bounded by the last completed day. After an HTTP 413 response, it reduces and
-persists the per-series technical range limit without changing the calendar-year
-boundary; successful ranges advance the cursor to the following day. The legacy
+shutdown. For each occupation period, it backfills inclusive ranges through
+calendar-year boundaries, bounded by the occupation end and last completed day.
+After an HTTP 413 response, it reduces and persists the per-series technical
+range limit without changing the calendar-year boundary; successful ranges
+advance that period's cursor to the following day. The legacy
 stored `chunk_days` value of 90 is treated as uncapped, even if it originally
 resulted from an HTTP 413 response. Concurrent history
 requests are capped at three per manager, while the shared API client also
@@ -285,7 +298,8 @@ endpoints; dwelling and PDS totals may overlap and must not be added together.
 | `__init__.py` | Account-entry lifecycle: create a shared HTTP session and API client, set up per-dwelling coordinators and history managers, forward platforms, and clean up on unload or subentry removal. |
 | `config_flow.py` | Account setup, dwelling subentry setup, reauthentication, and reconfiguration. Validate credentials with the client, derive dwelling IDs and account titles from resident data, and persist validated config. |
 | `coordinator.py` | Discover PDS/meter metadata at startup; fetch and normalize dwelling totals and per-meter readings; expose a typed coordinator payload and translate API failures to Home Assistant update/auth errors. |
-| `history.py` | Own the background-task lifecycle for dwelling and PDS history, persist per-series progress, and enqueue external Recorder statistics. |
+| `history.py` | Own the background-task lifecycle for dwelling and PDS history, persist per-series and per-occupation-period progress, and enqueue external Recorder statistics. |
+| `diagnostics.py` | Return account, per-dwelling coordinator, and history status with sensitive fields redacted. |
 | `entity.py` | Shared coordinator entity base, device metadata, and stable unique-ID construction for dwelling and meter entities. |
 | `sensor.py` | Estimated-leak sensors for water meters when OCEA provides estimates. |
 | `binary_sensor.py` | Per-meter leak state, derived from the latest estimated-leak value. Missing estimates are unknown, not “no leak.” |
@@ -298,7 +312,8 @@ Tests live under `tests/`. Config-flow and entry lifecycle behavior is covered
 in `test_config_flow.py` and `test_setup.py`; coordinator and sensor behavior in
 `test_consumption_sensors.py`, `test_api_meters.py`, and
 `test_leak_binary_sensor.py`; authentication/client behavior in
-`test_ocea_client.py`; and API model validation in `test_models.py`.
+`test_ocea_client.py`; API model validation in `test_models.py`; and
+diagnostic redaction and payload behavior in `test_diagnostics.py`.
 
 ## Boundaries and invariants
 

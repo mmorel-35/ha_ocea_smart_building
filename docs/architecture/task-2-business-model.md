@@ -192,7 +192,7 @@ than branching domain logic for every fluid:
 | Resource code (examples) | Family / variant |
 | --- | --- |
 | `water.cold` | water / cold |
-| `water.hot` | water / hot |
+| `water.warm` | water / warm |
 | `energy.thermal` | energy / thermal (heating) |
 | `gas` | gas |
 | `energy.electricity` | energy / electricity |
@@ -310,6 +310,7 @@ models in this task:
 
 | Current concept | Proposed domain interpretation |
 | --- | --- |
+| `OCEAResident` / `OCEADwellingReference` / `OCEAOccupation` | Validated occupation periods grouped by dwelling; the history worker synchronizes each non-overlapping period separately and leaves vacancies unqueried |
 | `OCEADwelling` / `local_id` | Dwelling facts plus an OCEA dwelling-scoped source reference |
 | `OCEAPds` / `OCEAMeter` | OCEA measurement-point source reference and optional evidence for a physical-meter/channel association; a PDS is not itself the internal meter ID |
 | `OCEADeviceData` | Optional physical characteristics and evidence for a source-reference association |
@@ -323,24 +324,26 @@ introduce the domain types without changing established behavior.
 ## Home Assistant external statistic identity
 
 The current OCEA history code builds per-PDS statistic IDs from a hash of
-`local_id` plus the PDS identifier, then appends the fluid key. Dwelling
-aggregate IDs are also fluid-scoped. These existing IDs are compatibility
-boundaries and must not change merely to simplify the domain model.
+`local_id` plus the PDS identifier, without the fluid key. Dwelling aggregate
+IDs remain dwelling- and fluid-scoped. These identifiers preserve the OCEA
+dwelling and measurement-point identity; removing the fluid suffix is an
+explicit Recorder identity migration. The old per-fluid Recorder IDs are not
+renamed or deleted; the history worker rebuilds dated readings from the OCEA
+API under the new fluid-independent IDs.
 
 The domain keeps `meter_id` as the stable identity of a physical meter. If that
 meter has one compatible statistical series, its statistic identity may use
 `meter_id`; if it has independent registers/channels, use the stable
 `channel_id` together with `meter_id` so their series cannot collide. A PDS ID
-is a source measurement-point reference, not a substitute for either domain
-identity. Dwelling aggregates use dwelling-scoped identity and remain separate
-from meter series.
+remains a source measurement-point reference in the domain model. Dwelling
+aggregates use dwelling-scoped identity and remain separate from meter series.
 
-This is a model for a future, explicitly planned identity migration, not
-authorization to change current statistic IDs. Before any migration, define a
-one-to-one mapping from every existing Recorder ID and private progress key to
-the new meter/channel or dwelling/resource identity. Preserve history and do
-not merge incompatible quantities. Keep fluid/resource metadata in the
-statistic contract; use separate stable series identities when necessary.
+The fluid-independent per-PDS ID is an explicit migration already present in
+the current implementation. Future identity changes still require a migration
+plan that maps the current `local_id`/PDS IDs and private progress to the new
+meter/channel or dwelling/resource identity. Preserve history and do not merge
+incompatible quantities. Keep fluid/resource metadata in the statistic
+contract; use separate stable series identities when necessary.
 
 ## Open decisions
 
@@ -355,8 +358,9 @@ statistic contract; use separate stable series identities when necessary.
 4. Which OCEA and MQTT devices expose independently identified registers or
    channels? Assign a stable `channel_id` only where distinct statistical
    series require it, and verify how each source maps to that identity.
-5. Is current dwelling association sufficient, or must meter movement and
-   installation dates be historized?
+5. History now handles multiple non-overlapping OCEA occupation periods, but
+   does not establish physical meter moves. Is current dwelling association
+   sufficient, or must meter movement and installation dates be historized?
 6. Which canonical unit vocabulary and conversion rules should future
    adapters use, especially when source units or resource semantics are
    incomplete?
@@ -372,11 +376,12 @@ statistic contract; use separate stable series identities when necessary.
    maintained library? Resolve this in the architecture task before adding
    domain logic, keeping the Home Assistant integration a thin wrapper.
 11. Which source-reported PDS records correspond to stable physical-meter and
-    channel identities? For each existing statistic ID, what exact migration
-    mapping preserves Recorder history and private progress without combining
-    independent registers, channels, resources, or dwelling aggregates? No
-    statistic-ID change should occur before this mapping and migration are
-    defined and tested.
+    channel identities? A tested change has already made PDS statistic IDs
+    fluid-independent while retaining `local_id` and PDS identity; earlier
+    per-fluid Recorder IDs are not renamed. For a future domain identity,
+    define a mapping from every current statistic ID and private progress key
+    without combining independent registers, channels, resources, or dwelling
+    aggregates.
 
 ## Task 2 acceptance checklist
 
