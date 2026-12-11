@@ -394,6 +394,14 @@ diagnostic redaction and payload behavior in `test_diagnostics.py`.
   Lifecycle changes remain attached to the canonical alert as `AlertEvent`
   objects. This is a reference architecture summary; detailed lifecycle,
   deduplication, and correlation rules remain in task 6.
+- Every `AlertObservation` belongs to exactly one `DataSource` through
+  `source_id`. If it has a `source_reference_id`, that `SourceReference` must
+  belong to the same `source_id`. The optional observation `meter_id` and
+  `dwelling_id` must remain compatible with the reference context. A context
+  contradiction is detected and excluded from normalized state; it is never
+  corrected by replacing the source reference or merging observations
+  heuristically. Observations without a source reference remain valid when the
+  source reports a scope for which no separate business reference exists.
 - The private persistence boundary owns only technical alert-recovery state:
   the existing identity snapshot's load/save contract may include validated
   `source_id`, source scope, verified source alert/event IDs, normalized status,

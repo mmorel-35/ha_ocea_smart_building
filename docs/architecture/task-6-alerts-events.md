@@ -221,6 +221,25 @@ classDiagram
   AlertObservation "0..1" -- "0..*" AlertEvent : may originate
 ```
 
+### Observation integrity
+
+- An `AlertObservation` belongs to exactly one `DataSource`, identified by
+  `source_id`.
+- A populated `source_reference_id` must resolve to a `SourceReference` whose
+  `source_id` is identical to the observation's `source_id`. This prevents a
+  reference from being used to attribute a report to a source that does not own
+  it.
+- If the observation has `meter_id` or `dwelling_id`, its context must be
+  compatible with the context of the referenced `SourceReference`, when present.
+  For example, a dwelling or meter identity that contradicts the reference is
+  invalid and must not be silently reassociated or normalized into agreement.
+- Contradictory context is source-data inconsistency, not an opportunity for
+  heuristic reassociation or observation merging. Reject it from normalized
+  alert state until reliable source data resolves the conflict.
+- A source reference is optional. A source may report an alert for a scope that
+  has no distinct `SourceReference`; the absence of a reference does not make
+  the observation invalid.
+
 ### Category and severity mapping
 
 Normalize only source meanings that have been verified. Preserve the original

@@ -261,6 +261,20 @@ deleted or reassigned by an association lifecycle change.
   and `SourceReference` when available, and may optionally concern a `PhysicalMeter`
   or `Dwelling`. `source_alert_id` and `source_event_id` are external identifiers
   scoped to that observation's source.
+- Every `AlertObservation` belongs to exactly one `DataSource`, identified by
+  `source_id`. If `source_reference_id` is populated, the referenced
+  `SourceReference` must belong to the same `DataSource`: its `source_id` must
+  equal the observation's `source_id`. A source reference cannot be used to
+  attribute an observation to a different source.
+- When an observation includes `meter_id` or `dwelling_id`, these fields must
+  remain compatible with the context of its `SourceReference`, if one exists.
+  A contradiction in meter or dwelling context must be detectable. It must not
+  be corrected by replacing the reference or merging observations heuristically.
+  The observation is invalid or inconsistent and is excluded from normalized
+  alert state until reliable source data resolves the contradiction.
+- `source_reference_id` is optional. In particular, a source may report an alert
+  at a scope for which no distinct source-side business reference exists; this
+  must not force the observation to invent or reuse a reference.
 - An uncertain correlation must not merge two canonical alerts or discard an
   observation. `AlertEvent` objects remain attached to the canonical alert and
   record lifecycle changes or meaningful normalized-fact changes, not each poll.
@@ -316,12 +330,15 @@ classDiagram
   }
   class Alert {
     +alert_id
+    +meter_id?
+    +dwelling_id?
     +category
-    +severity
+    +severity?
     +status
     +first_seen_at
     +occurred_at?
     +resolved_at?
+    +acknowledged_at?
   }
   class AlertObservation {
     +observation_id
@@ -330,12 +347,15 @@ classDiagram
     +source_alert_id?
     +source_event_id?
     +source_scope
-    +source_category?
-    +source_level?
-    +source_status?
     +source_reference_id?
     +meter_id?
     +dwelling_id?
+    +source_category?
+    +source_level?
+    +source_status?
+    +source_acknowledgement_status?
+    +source_started_at?
+    +source_ended_at?
     +first_seen_at
     +last_seen_at
   }
@@ -345,6 +365,7 @@ classDiagram
     +event_type
     +occurred_at
     +observed_at
+    +originating_observation_id?
   }
 
   Dwelling "0..1" -- "0..*" PhysicalMeter : current location
@@ -360,6 +381,7 @@ classDiagram
   Dwelling "0..1" -- "0..*" AlertObservation : may concern
   Alert "1" -- "1..*" AlertObservation : supported by
   Alert "1" -- "0..*" AlertEvent : lifecycle
+  AlertObservation "0..1" -- "0..*" AlertEvent : may originate
 ```
 
 In the diagram, a source reference may describe a dwelling aggregate without
