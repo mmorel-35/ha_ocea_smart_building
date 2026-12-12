@@ -74,11 +74,14 @@ at the last completed local day, and keeps each occupation period's cursor,
 retry state, and adaptive request limit in the private store. Separate
 occupation periods still publish into the same dwelling/PDS statistic series;
 their stable opaque period keys do not depend on the date of retrieval.
+Validation checks future periods for overlaps before excluding them from
+requests.
 
 Requests use inclusive calendar-year boundaries. If OCEA returns HTTP 413,
-the worker reduces and persists that series' technical request range without
+the worker reduces and persists that period's technical request range without
 changing the calendar boundary. A legacy stored 90-day limit is treated as
-uncapped. Completed history is periodically rechecked for corrections, and a
+uncapped. Open or not-yet-ended periods that have caught up are periodically
+rechecked for corrections; completed closed periods are not rechecked. A
 failed period or series does not block the others. The server's maximum
 accepted range remains empirical and is not inferred from the client-side
 calendar-year window.
@@ -117,8 +120,10 @@ but no longer includes a fluid suffix; a dwelling aggregate remains
 dwelling- and fluid-scoped. The change from per-fluid PDS IDs is recorded in
 the changelog, and the worker rebuilds the new series from OCEA history rather
 than renaming prior Recorder series. The private Store is keyed by a dwelling
-ID hash and holds progress by statistic ID. Removing a dwelling removes its
-private cache but leaves Recorder statistics intact.
+ID hash and holds daily values and per-period progress by statistic ID. Cache
+reconciliation removes days outside current occupation and installation
+bounds, but does not delete already-published Recorder rows. Removing a
+dwelling removes its private cache but leaves Recorder statistics intact.
 
 Entity unique IDs include the OCEA dwelling and PDS identifiers and remain a
 separate compatibility boundary. Water dashboard/fluid keys are `water` and

@@ -21,7 +21,9 @@ compatibility. Its scope is:
 - Source-independent domain model, application services, and ports.
 - Data-source boundaries and the OCEA adapter.
 - Identity registry, source-reference management, and persistence boundaries.
-- Measurement and history handling.
+- Measurement handling and progressive extraction of the current history
+  worker into a source-independent synchronization engine, OCEA historical
+  source adapter, progress persistence boundary, and Recorder publisher.
 - Alert and event model.
 - Home Assistant runtime and entity integration.
 

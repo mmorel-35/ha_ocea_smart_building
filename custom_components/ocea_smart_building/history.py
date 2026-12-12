@@ -72,14 +72,7 @@ class MeterHistory:
     """Persisted consumption and next unprocessed date for a single meter."""
 
     start: date
-    cursor: date
     days: dict[date, Decimal] = field(default_factory=dict)
-    next_request: datetime | None = None
-    recheck_cursor: date | None = None
-    retry_count: int = 0
-    chunk_days: int | None = None
-    last_old_recheck: date | None = None
-    request_floor: date | None = None
     periods: dict[str, MeterPeriodHistory] = field(default_factory=dict)
 
 
@@ -128,22 +121,16 @@ def _occupation_periods(
             continue
         for occupation in dwelling.occupations:
             if occupation.start is None:
-                _LOGGER.warning("Ignoring OCEA occupation with an invalid start date")
-                continue
+                raise OCEAApiError("Invalid OCEA occupation start date")
             start = occupation.start.date()
-            if start > today:
-                _LOGGER.warning("Ignoring future OCEA occupation period")
-                continue
             if occupation.end is None:
                 if not occupation.open_ended:
-                    _LOGGER.warning("Ignoring OCEA occupation with an invalid end date")
-                    continue
+                    raise OCEAApiError("Invalid OCEA occupation end date")
                 end = None
             else:
                 end = occupation.end.date()
                 if end < start:
-                    _LOGGER.warning("Ignoring OCEA occupation whose end precedes its start")
-                    continue
+                    raise OCEAApiError("Invalid OCEA occupation period")
             periods.append(OccupationPeriod(start=start, end=end))
     periods.sort(
         key=lambda period: (
@@ -161,25 +148,7 @@ def _occupation_periods(
                 raise OCEAApiError(
                     "Overlapping OCEA occupation periods; No unique active OCEA occupation"
                 )
-    if not periods:
-        raise OCEAApiError(
-            "No valid OCEA occupation period for the dwelling; "
-            "No unique active OCEA occupation"
-        )
-    return tuple(periods)
-
-
-def _occupation_start(
-    resident: OCEAResident, local_id: str, today: date
-) -> date:
-    """Return the earliest period start for legacy callers and tests."""
-    periods = _occupation_periods(resident, local_id, today)
-    active = [period for period in periods if period.end is None or period.end >= today]
-    if len(active) == 1:
-        return active[0].start
-    if len(periods) == 1:
-        return periods[0].start
-    raise OCEAApiError("No unique active OCEA occupation for the dwelling")
+    return tuple(period for period in periods if period.start <= today)
 
 
 def _occupation_period_key(period: OccupationPeriod) -> str:
@@ -387,46 +356,8 @@ def _load_histories(data: dict[str, object] | None) -> tuple[str, dict[str, Mete
         if not isinstance(key, str) or not isinstance(raw, dict):
             raise OCEAApiError("Invalid persisted consumption history")
         start = _api_date(raw.get("start"))
-        cursor = _api_date(raw.get("cursor"))
-        raw_next_request = raw.get("next_request")
-        next_request: datetime | None = None
-        retry_count = raw.get("retry_count", 0)
-        chunk_days = raw.get("chunk_days")
-        if chunk_days is not None and (
-            not isinstance(chunk_days, int)
-            or isinstance(chunk_days, bool)
-            or not 1 <= chunk_days <= _MAX_CHUNK_DAYS
-        ):
-            raise OCEAApiError("Invalid persisted consumption history")
-        if chunk_days == _LEGACY_CHUNK_DAYS:
-            chunk_days = None
-        last_old_recheck = (
-            _api_date(raw["last_old_recheck"])
-            if raw.get("last_old_recheck") is not None
-            else None
-        )
-        request_floor = (
-            _api_date(raw["request_floor"]) if raw.get("request_floor") is not None else None
-        )
-        if not isinstance(retry_count, int) or isinstance(retry_count, bool):
-            raise OCEAApiError("Invalid persisted consumption history")
-        if raw_next_request is not None and "retry_count" in raw:
-            if not isinstance(raw_next_request, str):
-                raise OCEAApiError("Invalid persisted consumption history")
-            try:
-                next_request = datetime.fromisoformat(raw_next_request)
-            except ValueError as err:
-                raise OCEAApiError("Invalid persisted consumption history") from err
-            if next_request.utcoffset() is None:
-                raise OCEAApiError("Invalid persisted consumption history")
-        recheck_cursor = _api_date(raw.get("recheck_cursor", raw.get("start")))
         raw_days = raw.get("days")
-        if (
-            cursor < start
-            or recheck_cursor < start
-            or (request_floor is not None and request_floor < start)
-            or not isinstance(raw_days, dict)
-        ):
+        if not isinstance(raw_days, dict):
             raise OCEAApiError("Invalid persisted consumption history")
         days: dict[date, Decimal] = {}
         for day, value in raw_days.items():
@@ -503,14 +434,7 @@ def _load_histories(data: dict[str, object] | None) -> tuple[str, dict[str, Mete
             )
         histories[key] = MeterHistory(
             start,
-            cursor,
             days,
-            next_request,
-            recheck_cursor,
-            retry_count,
-            chunk_days,
-            last_old_recheck,
-            request_floor,
             period_histories,
         )
     return generation, histories
@@ -525,26 +449,7 @@ def _serialize_histories(
         "meters": {
             key: {
                 "start": history.start.isoformat(),
-                "cursor": history.cursor.isoformat(),
                 "days": {day.isoformat(): str(value) for day, value in history.days.items()},
-                "recheck_cursor": (
-                    history.recheck_cursor.isoformat()
-                    if history.recheck_cursor
-                    else history.start.isoformat()
-                ),
-                "next_request": (
-                    history.next_request.isoformat() if history.next_request else None
-                ),
-                "retry_count": history.retry_count,
-                "chunk_days": history.chunk_days,
-                "last_old_recheck": (
-                    history.last_old_recheck.isoformat()
-                    if history.last_old_recheck
-                    else None
-                ),
-                "request_floor": (
-                    history.request_floor.isoformat() if history.request_floor else None
-                ),
                 "periods": {
                     period_key: {
                         "start": period.start.isoformat(),
@@ -634,7 +539,6 @@ class OCEAHistoryManager:
         self._generation: str | None = None
         self._published: set[str] = set()
         self._active_series: set[str] = set()
-        self._occupation_start: date | None = None
         self._occupation_periods: tuple[OccupationPeriod, ...] | None = None
         self._dwelling_fluids: tuple[str, ...] | None = None
         self._discovery_checked_at: datetime | None = None
@@ -654,7 +558,9 @@ class OCEAHistoryManager:
             "active_series_count": len(self._active_series),
             "tracked_series_count": len(histories),
             "retrying_series_count": sum(
-                history.retry_count > 0 for history in histories.values()
+                period.retry_count > 0
+                for history in histories.values()
+                for period in history.periods.values()
             ),
             "global_retry_count": self._global_retry_count,
         }
@@ -703,9 +609,7 @@ class OCEAHistoryManager:
         _LOGGER.debug("Restored %d OCEA daily readings from Recorder", len(days))
         return MeterHistory(
             history_start,
-            start,
             days,
-            recheck_cursor=history_start,
         )
 
     @callback
@@ -779,13 +683,10 @@ class OCEAHistoryManager:
             history = self._histories.get(key)
             if history is None:
                 continue
-            if history.periods:
-                if any(
-                    period.cursor <= min(last_complete_day, period.end or last_complete_day)
-                    for period in history.periods.values()
-                ):
-                    return True
-            elif history.cursor <= last_complete_day:
+            if any(
+                period.cursor <= min(last_complete_day, period.end or last_complete_day)
+                for period in history.periods.values()
+            ):
                 return True
         return False
 
@@ -800,22 +701,14 @@ class OCEAHistoryManager:
             history = self._histories.get(key)
             if history is None:
                 continue
-            if history.periods:
-                for period in history.periods.values():
-                    period_limit = min(last_complete_day, period.end or last_complete_day)
-                    if period.cursor <= period_limit and (
-                        period.next_request is None or period.next_request <= now
-                    ):
-                        return 0
-                    if period.next_request is not None and period.next_request > now:
-                        retries.append((period.next_request - now).total_seconds())
-            else:
-                if history.cursor <= last_complete_day and (
-                    history.next_request is None or history.next_request <= now
+            for period in history.periods.values():
+                period_limit = min(last_complete_day, period.end or last_complete_day)
+                if period.cursor <= period_limit and (
+                    period.next_request is None or period.next_request <= now
                 ):
                     return 0
-                if history.next_request is not None and history.next_request > now:
-                    retries.append((history.next_request - now).total_seconds())
+                if period.next_request is not None and period.next_request > now:
+                    retries.append((period.next_request - now).total_seconds())
         return max(1.0, min(retries)) if retries else None
 
     async def _async_sync(self) -> None:
@@ -862,7 +755,6 @@ class OCEAHistoryManager:
                     await self.client.get_dwelling_fluids(self.local_id)
                 )
                 self._occupation_periods = occupation_periods
-                self._occupation_start = occupation_periods[0].start
                 self._dwelling_fluids = dwelling_fluids
                 self._discovery_checked_at = now
             if self._occupation_periods is None or self._dwelling_fluids is None:
@@ -959,63 +851,124 @@ class OCEAHistoryManager:
     async def _async_sync_meter(
         self,
         reading: OCEAMeterReading,
-        occupation_start: date | tuple[OccupationPeriod, ...],
+        occupation_periods: tuple[OccupationPeriod, ...],
         today: date,
         now: datetime,
     ) -> None:
         """Synchronize one meter."""
         await self._async_sync_series(
-            reading.meter.pds.fluid, occupation_start, today, now, reading
+            reading.meter.pds.fluid, occupation_periods, today, now, reading
         )
 
     async def _async_sync_series(
         self,
         fluid: str,
-        occupation_start: date | tuple[OccupationPeriod, ...],
+        occupation_periods: tuple[OccupationPeriod, ...],
         today: date,
         now: datetime,
         reading: OCEAMeterReading | None,
     ) -> None:
         """Update one series and publish recalculated cumulative sums."""
-        if isinstance(occupation_start, date):
-            periods = (OccupationPeriod(occupation_start, None),)
-        else:
-            periods = occupation_start
-        for period in periods:
-            await self._async_sync_series_period(
-                fluid, period.start, period.end, today, now, reading
-            )
+        periods = occupation_periods
         if reading is not None:
             key = _meter_statistic_id(self.local_id, reading.meter)
         else:
             key = _dwelling_statistic_id(self.local_id, fluid)
-        history = self._histories.get(key) if self._histories is not None else None
-        if history is not None:
-            valid_periods = {
-                _occupation_period_key(
-                    OccupationPeriod(
-                        start=period.start,
-                        end=period.end,
-                    )
-                )
+        assert self._histories is not None
+        assert self._generation is not None
+        meter = reading.meter if reading is not None else None
+
+        history = self._histories.get(key)
+        if history is None:
+            effective_starts = [
+                _history_start(period.start, meter) if meter else period.start
                 for period in periods
+            ]
+            start = min(effective_starts) if effective_starts else today
+            metadata = (
+                _meter_metadata(self.local_id, meter)
+                if meter else _dwelling_metadata(self.local_id, fluid)
+            )
+            history = await self._async_restore_history(metadata["statistic_id"], start, today)
+            if history is None:
+                history = MeterHistory(start=start)
+            self._histories[key] = history
+
+        before_days = history.days.copy()
+
+        def reconcile() -> bool:
+            valid_keys: set[str] = set()
+            valid_ranges: list[tuple[date, date]] = []
+            effective_starts: list[date] = []
+            for period in periods:
+                period_key = _occupation_period_key(period)
+                valid_keys.add(period_key)
+                start = _history_start(period.start, meter) if meter else period.start
+                end = _occupation_retrieval_end(period, today)
+                if start <= end:
+                    effective_starts.append(start)
+                    valid_ranges.append((start, end))
+
+            changed = set(history.periods) != valid_keys
+            history.periods = {
+                period_key: period_history
+                for period_key, period_history in history.periods.items()
+                if period_key in valid_keys
             }
-            if set(history.periods) != valid_periods:
-                history.periods = {
-                    period_key: period_history
-                    for period_key, period_history in history.periods.items()
-                    if period_key in valid_periods
-                }
-                async with self._store_lock:
-                    await self.store.async_save(
-                        _serialize_histories(self._generation, self._histories)
-                    )
+
+            reconciled = {
+                day: value
+                for day, value in history.days.items()
+                if any(start <= day <= end for start, end in valid_ranges)
+            }
+            if reconciled != history.days:
+                changed = True
+                history.days = reconciled
+            if effective_starts:
+                new_start = min(effective_starts)
+                if new_start != history.start:
+                    changed = True
+                    history.start = new_start
+            return changed
+
+        if reconcile():
+            async with self._store_lock:
+                await self.store.async_save(
+                    _serialize_histories(self._generation, self._histories)
+                )
+
+        for period in periods:
+            await self._async_sync_series_period(
+                fluid, period, today, now, reading
+            )
+
+        if reconcile():
+            async with self._store_lock:
+                await self.store.async_save(
+                    _serialize_histories(self._generation, self._histories)
+                )
+
+        metadata = (
+            _meter_metadata(self.local_id, meter)
+            if meter else _dwelling_metadata(self.local_id, fluid)
+        )
+        changed_days = [
+            day
+            for day in set(before_days) | set(history.days)
+            if before_days.get(day) != history.days.get(day)
+        ]
+        if not changed_days and key in self._published:
+            return
+        changed_since = min(changed_days) if changed_days and key in self._published else None
+        statistics = _daily_statistics(history.start, history.days, changed_since)
+        if statistics:
+            async_add_external_statistics(self.hass, metadata, statistics)
+            self._published.add(key)
 
     async def _async_sync_series_period(
         self,
         fluid: str,
-        occupation_start: date,
-        occupation_end: date | None,
+        occupation_period: OccupationPeriod,
         today: date,
         now: datetime,
         reading: OCEAMeterReading | None,
@@ -1028,49 +981,36 @@ class OCEAHistoryManager:
             raise OCEAApiError("Unsupported consumption fluid")
         expected_unit = fluid_metadata.api_unit
         meter = reading.meter if reading is not None else None
-        start = _history_start(occupation_start, meter) if meter else occupation_start
+        start = (
+            _history_start(occupation_period.start, meter)
+            if meter
+            else occupation_period.start
+        )
         effective_end = _occupation_retrieval_end(
-            OccupationPeriod(start=occupation_start, end=occupation_end),
+            occupation_period,
             today,
         )
         if start > effective_end:
             return
-        metadata = (
-            _meter_metadata(self.local_id, meter)
-            if meter else _dwelling_metadata(self.local_id, fluid)
+        key = (
+            _meter_statistic_id(self.local_id, meter)
+            if meter is not None
+            else _dwelling_statistic_id(self.local_id, fluid)
         )
-        key = metadata["statistic_id"]
         self._active_series.add(key)
-        previous = self._histories.get(key)
-        if previous is None:
-            previous = await self._async_restore_history(metadata["statistic_id"], start, today)
-        if previous is None:
-            previous = MeterHistory(start, start, recheck_cursor=start)
-        period = OccupationPeriod(start=occupation_start, end=occupation_end)
+        previous = self._histories[key]
+        period = occupation_period
         period_key = _occupation_period_key(period)
         period_previous = previous.periods.get(period_key)
-        if period_previous is None and not previous.periods:
-            legacy_cursor = max(previous.cursor, start)
-            legacy_recheck = max(previous.recheck_cursor or previous.start, start)
-            period_previous = MeterPeriodHistory(
-                start=start,
-                end=occupation_end,
-                cursor=min(legacy_cursor, effective_end + timedelta(days=1)),
-                next_request=previous.next_request,
-                recheck_cursor=legacy_recheck,
-                retry_count=previous.retry_count,
-                chunk_days=previous.chunk_days,
-                last_old_recheck=previous.last_old_recheck,
-                request_floor=start,
-            )
         if period_previous is None:
             period_previous = MeterPeriodHistory(
                 start=start,
-                end=occupation_end,
+                end=occupation_period.end,
                 cursor=start,
                 recheck_cursor=start,
                 request_floor=start,
             )
+            previous.periods[period_key] = period_previous
         if start < period_previous.start:
             previous_recheck = period_previous.recheck_cursor or period_previous.start
             previous_floor = period_previous.request_floor or period_previous.start
@@ -1078,28 +1018,15 @@ class OCEAHistoryManager:
             period_previous.cursor = min(period_previous.cursor, start)
             period_previous.recheck_cursor = min(previous_recheck, start)
             period_previous.request_floor = min(previous_floor, start)
-        history_start = min(start, previous.start)
-        history = MeterHistory(
-            history_start,
-            previous.cursor,
-            previous.days.copy(),
-            previous.next_request,
-            previous.recheck_cursor,
-            previous.retry_count,
-            previous.chunk_days,
-            previous.last_old_recheck,
-            previous.request_floor,
-            previous.periods.copy(),
-        )
-        history.cursor = period_previous.cursor
-        history.recheck_cursor = period_previous.recheck_cursor or period_previous.start
-        history.next_request = period_previous.next_request
-        history.retry_count = period_previous.retry_count
-        history.chunk_days = period_previous.chunk_days
-        history.last_old_recheck = period_previous.last_old_recheck
-        history.request_floor = period_previous.request_floor or period_previous.start
-        if history.cursor > effective_end and history.last_old_recheck is None:
-            history.last_old_recheck = effective_end
+        elif start > period_previous.start:
+            period_previous.start = start
+            period_previous.cursor = max(period_previous.cursor, start)
+            period_previous.recheck_cursor = max(
+                period_previous.recheck_cursor or start, start
+            )
+            period_previous.request_floor = max(period_previous.request_floor or start, start)
+        if period_previous.cursor > effective_end and period_previous.last_old_recheck is None:
+            period_previous.last_old_recheck = effective_end
         current_items = None
         if reading is not None:
             try:
@@ -1110,27 +1037,34 @@ class OCEAHistoryManager:
                 _LOGGER.warning("Unable to use current daily readings for one OCEA meter")
 
         older_recheck = False
-        if history.cursor <= effective_end:
-            request_start = history.cursor
-            end = _period_end(request_start, effective_end, history.chunk_days)
+        if period_previous.cursor <= effective_end:
+            request_start = period_previous.cursor
+            end = _period_end(
+                request_start, effective_end, period_previous.chunk_days
+            )
             advance_cursor = True
-        elif occupation_end is not None and occupation_end <= today:
+        elif occupation_period.end is not None and occupation_period.end <= today:
             request_start = None
             end = None
             advance_cursor = False
-        elif (request_floor := history.request_floor or history.start) <= effective_end:
+        elif (
+            request_floor := period_previous.request_floor or period_previous.start
+        ) <= effective_end:
             old_history_end = min(
                 effective_end,
                 today - timedelta(days=_RECENT_OVERLAP_DAYS),
             )
             if (
-                history.last_old_recheck is None
-                or today - history.last_old_recheck >= timedelta(days=_OLD_HISTORY_RECHECK_DAYS)
+                period_previous.last_old_recheck is None
+                or today - period_previous.last_old_recheck
+                >= timedelta(days=_OLD_HISTORY_RECHECK_DAYS)
             ) and request_floor <= old_history_end:
-                request_start = history.recheck_cursor or request_floor
+                request_start = period_previous.recheck_cursor or request_floor
                 if request_start > old_history_end:
                     request_start = request_floor
-                end = _period_end(request_start, old_history_end, history.chunk_days)
+                end = _period_end(
+                    request_start, old_history_end, period_previous.chunk_days
+                )
                 older_recheck = True
             else:
                 request_start = max(
@@ -1144,133 +1078,110 @@ class OCEAHistoryManager:
             end = None
             advance_cursor = False
 
-        if current_items is not None and history.cursor <= effective_end:
+        if current_items is not None and period_previous.cursor <= effective_end:
             for item in current_items:
                 if start <= item.day <= effective_end:
-                    history.days[item.day] = item.value
+                    previous.days[item.day] = item.value
 
         if (
             request_start is not None
             and end is not None
-            and (history.next_request is None or now >= history.next_request)
+            and (
+                period_previous.next_request is None
+                or now >= period_previous.next_request
+            )
         ):
             try:
                 complete = True
-                if (
-                    advance_cursor
-                    and request_start >= effective_end.replace(day=1)
-                    and current_items is not None
-                ):
-                    items = tuple(
-                        item
-                        for item in current_items
-                        if request_start <= item.day <= end
-                    )
-                else:
-                    while True:
-                        payload: OCEAConsumptionRequest = {
-                            "debut": f"{request_start.isoformat()}T00:00:00.000Z",
-                            "fin": f"{end.isoformat()}T23:59:59.999Z",
-                            "granularity": "Day",
-                        }
-                        try:
-                            if meter:
-                                response = await self.client.get_pds_consumption(
-                                    self.local_id, meter.identifier, payload
-                                )
-                            else:
-                                response = await self.client.get_dwelling_consumption(
-                                    self.local_id, fluid, payload
-                                )
-                            items, complete = _parse_daily_response(
-                                response, expected_unit, (request_start, end)
+                while True:
+                    payload: OCEAConsumptionRequest = {
+                        "debut": f"{request_start.isoformat()}T00:00:00.000Z",
+                        "fin": f"{end.isoformat()}T23:59:59.999Z",
+                        "granularity": "Day",
+                    }
+                    try:
+                        if meter:
+                            response = await self.client.get_pds_consumption(
+                                self.local_id, meter.identifier, payload
                             )
-                        except OCEAApiError as err:
-                            if err.status != 413 or request_start >= end:
-                                raise
-                            range_days = (end - request_start).days + 1
-                            history.chunk_days = max(
-                                1,
-                                min(history.chunk_days or range_days, range_days // 2),
+                        else:
+                            response = await self.client.get_dwelling_consumption(
+                                self.local_id, fluid, payload
                             )
-                            end = _period_end(request_start, end, history.chunk_days)
-                            continue
-                        break
+                        items, complete = _parse_daily_response(
+                            response, expected_unit, (request_start, end)
+                        )
+                    except OCEAApiError as err:
+                        if err.status != 413 or request_start >= end:
+                            raise
+                        range_days = (end - request_start).days + 1
+                        period_previous.chunk_days = max(
+                            1,
+                            min(
+                                period_previous.chunk_days or range_days,
+                                range_days // 2,
+                            ),
+                        )
+                        end = _period_end(
+                            request_start,
+                            end,
+                            period_previous.chunk_days,
+                        )
+                        continue
+                    break
                 if any(not request_start <= item.day <= end for item in items):
                     raise OCEAApiError(
                         "Daily consumption lies outside the requested period"
                     )
                 for item in items:
-                    history.days[item.day] = item.value
+                    previous.days[item.day] = item.value
                 if not complete:
-                    self._set_retry(history, now)
+                    self._set_retry(period_previous, now)
                     _LOGGER.warning("Incomplete OCEA history period; scheduling a retry")
                 elif advance_cursor:
-                    history.cursor = end + timedelta(days=1)
-                    if occupation_end is not None:
-                        history.last_old_recheck = today
+                    period_previous.cursor = end + timedelta(days=1)
+                    if occupation_period.end is not None:
+                        period_previous.last_old_recheck = today
                 elif older_recheck:
                     next_recheck = end + timedelta(days=1)
-                    history.recheck_cursor = (
-                        history.request_floor or history.start
+                    period_previous.recheck_cursor = (
+                        period_previous.request_floor or period_previous.start
                         if next_recheck
                         > effective_end - timedelta(days=_RECENT_OVERLAP_DAYS)
                         else next_recheck
                     )
-                    history.last_old_recheck = today
+                    period_previous.last_old_recheck = today
                 if complete:
-                    history.retry_count = 0
-                    history.next_request = None
+                    period_previous.retry_count = 0
+                    period_previous.next_request = None
             except OCEAApiError as err:
-                self._set_retry(history, now)
+                self._set_retry(period_previous, now)
                 _LOGGER.warning("Unable to retrieve one OCEA history period: %s", err)
             except (ClientError, TimeoutError, OSError):
-                self._set_retry(history, now)
+                self._set_retry(period_previous, now)
                 _LOGGER.warning("Unable to retrieve one OCEA history period")
 
-        history.periods[period_key] = MeterPeriodHistory(
-            start=start,
-            end=occupation_end,
-            cursor=history.cursor,
-            next_request=history.next_request,
-            recheck_cursor=history.recheck_cursor,
-            retry_count=history.retry_count,
-            chunk_days=history.chunk_days,
-            last_old_recheck=history.last_old_recheck,
-            request_floor=history.request_floor,
-        )
-        if key not in self._histories or history != previous:
-            async with self._store_lock:
-                updated = {**self._histories, key: history}
-                await self.store.async_save(
-                    _serialize_histories(self._generation, updated)
-                )
-                self._histories = updated
-        changed_days = [
-            day for day, value in history.days.items() if previous.days.get(day) != value
-        ]
-        if not changed_days and key in self._published:
-            return
-        changed_since = min(changed_days) if key in self._published else None
-        statistics = _daily_statistics(history.start, history.days, changed_since)
-        if not statistics:
-            return
-        async_add_external_statistics(self.hass, metadata, statistics)
-        self._published.add(key)
+        previous.start = min(previous.start, start)
+        async with self._store_lock:
+            await self.store.async_save(
+                _serialize_histories(self._generation, self._histories)
+            )
 
     @staticmethod
-    def _set_retry(history: MeterHistory, now: datetime) -> None:
+    def _set_retry(period_history: MeterPeriodHistory, now: datetime) -> None:
         """Persist a bounded exponential delay for the failed range."""
-        history.retry_count = min(history.retry_count + 1, _MAX_RETRIES)
+        period_history.retry_count = min(
+            period_history.retry_count + 1, _MAX_RETRIES
+        )
         delay = (
             _DAILY_SYNC_INTERVAL.total_seconds()
-            if history.retry_count >= _MAX_RETRIES
+            if period_history.retry_count >= _MAX_RETRIES
             else min(
-                _RETRY_BASE_SECONDS * 2 ** (history.retry_count - 1),
+                _RETRY_BASE_SECONDS * 2 ** (period_history.retry_count - 1),
                 _RETRY_MAX_SECONDS,
             )
         )
-        history.next_request = now + timedelta(seconds=delay)
+        period_history.next_request = now + timedelta(seconds=delay)
 
     def _set_global_retry(self, now: datetime) -> None:
         """Back off failed resident or fluid discovery calls."""

@@ -43,7 +43,10 @@ C4Component
     Component(registryPort, "Identity registry port", "Python protocol", "Loads and saves stable meter, channel, and source-reference identities")
     Component(storeAdapter, "Private persistence", "Home Assistant Store", "Persists identity/association mappings and minimal alert recovery state without credentials or raw payloads")
     Component(coordinator, "HA coordinator", "DataUpdateCoordinator", "Stores Home Assistant-facing snapshots and notifies entity listeners")
-    Component(history, "History adapter", "Recorder external statistics", "Backfills dated meter and dwelling measurements into compatible statistics")
+    Component(historyEngine, "Historical synchronization engine", "Internal Python component", "Schedules and resumes independent series through source-neutral contracts")
+    Component(historySource, "Historical source adapter", "OCEA initially", "Discovers available series and periods and normalizes historical measurements")
+    Component(historyProgress, "History progress adapter", "Private Store initially", "Persists versioned series progress and recovery state")
+    Component(historyPublication, "History publication adapter", "Recorder external statistics initially", "Publishes compatible dated measurements and corrections")
     Component(entities, "Entity platforms", "Home Assistant entities", "Project selected meter/dwelling state and validated alert lifecycle with stable identities")
   }
 
@@ -74,8 +77,13 @@ C4Component
   Rel(application, runtime, "Returns ingestion result and exposes snapshots")
   Rel(runtime, coordinator, "Publishes changed snapshots through native API")
   Rel(coordinator, application, "Reads current snapshot on scheduled refresh")
-  Rel(history, application, "Reads normalized dated measurements")
-  Rel(history, homeAssistant, "Publishes external statistics")
+  Rel(runtime, historyEngine, "Starts and stops")
+  Rel(historyEngine, historySource, "Discovers availability and requests normalized measurements")
+  Rel(historySource, oceaAdapter, "Uses OCEA historical queries")
+  Rel(historyEngine, historyProgress, "Loads and saves progress")
+  Rel(historyEngine, historyPublication, "Publishes normalized measurements")
+  Rel(historyProgress, homeAssistant, "Uses private Store")
+  Rel(historyPublication, homeAssistant, "Uses Recorder external statistics")
   Rel(coordinator, entities, "Notifies entity listeners")
 ```
 
@@ -104,10 +112,12 @@ contain OCEA-, MQTT-, or `wmbusmeters`-specific identifiers or payload fields.
 | --- | --- | --- |
 | Domain core | Task 2 entities, source scopes, measurement channels, value validation, measurement semantics, and explicit association state | Home Assistant imports, HTTP, config entries, MQTT topics, Recorder, credentials, or source payloads |
 | Application services | Orchestrating discovery/ingestion, resolving source references to domain scopes, requesting identity persistence, selecting observations, and producing meter/dwelling snapshots | Network calls, Home Assistant lifecycle, OCEA field names, MQTT JSON parsing, or entity state |
-| Source adapters | OCEA authentication/API calls and response mapping; future `wmbusmeters` MQTT subscription and payload normalization; validation of source contracts before mapping measurements or alerts | Assigning an uncertain physical identity or deciding a global source priority |
+| Source adapters | OCEA authentication/API calls, historical scope and availability discovery, capability declaration and response mapping; future source-specific normalization | Assigning an uncertain physical identity, deciding a global source priority, or generic synchronization progress |
 | Persistence adapter | Stable meter/channel identities; source references according to the source-specific policy below; the complete persisted lifecycle of confirmed bindings; and minimal technical alert state for idempotent recovery | Credentials, tokens, cookies, normalized measurement history, raw authenticated responses, permanent `AlertObservation` / `AlertEvent` ledgers, raw alert payloads, or persistent unconfirmed radio candidates |
 | Home Assistant runtime | Config flow, entry/subentry lifecycle, async scheduling, `DataUpdateCoordinator`, platforms, diagnostics, and unload cleanup | Source-neutral business rules or implicit meter merges |
-| History/Recorder adapter | Historical OCEA backfill/corrections, dwelling aggregates, Recorder API calls, and compatible statistic series | Defining physical meter/channel identity or combining incompatible measurement series |
+| Historical synchronization engine | Source-independent windows, progress, chunking, pagination orchestration, retries, corrections, idempotence, restart recovery, failure isolation, and worker scheduling/lifecycle | OCEA models, endpoints, occupation rules or identifiers; transport, Home Assistant entities/coordinators, or Recorder APIs |
+| History progress persistence | Versioned series/period progress, cursor and retry/recheck state, isolated by actual scope, through an independent persistence boundary | Source wire models, raw payloads, universal OCEA keys, or a redundant full measurement database |
+| Historical publication adapter | Map normalized dated measurements and corrections to the destination's compatible historical series; initially Recorder metadata, values and sums | Source retrieval, generic synchronization policy, physical identity assignment, or combining incompatible series |
 
 ### Identity and association ownership
 
@@ -215,11 +225,11 @@ contain OCEA-, MQTT-, or `wmbusmeters`-specific identifiers or payload fields.
   unchanged during the first migration step. The estimate sensor and
   estimate-derived binary leak sensor keep their existing meanings and
   behavior; neither is repurposed as an API alert or used as an alert fallback.
-- The history adapter supports both PDS-scoped meter history and dwelling
-  aggregates. Current PDS statistic IDs hash `local_id` and PDS ID without
-  fluid; dwelling aggregate IDs remain dwelling- and fluid-scoped. The target
-  domain may later use `meter_id` and, where needed, `channel_id`, but that
-  requires a tested mapping from current Recorder IDs and private progress.
+- The OCEA historical source supports both PDS-scoped meter history and
+  dwelling aggregates. The separate Recorder publication adapter preserves
+  PDS IDs based on `local_id` and PDS ID without fluid, and dwelling/fluid
+  aggregate IDs. Any later `meter_id` or `channel_id` mapping requires a
+  tested mapping from current Recorder IDs and private progress.
 - Current statistic identity and calculation are compatibility contracts, not
   design choices to revise here: preserve the existing PDS and dwelling
   statistic IDs, units, period values, running sums, corrections, occupation
@@ -247,7 +257,9 @@ objects from task 2 and keep transport-specific shapes inside adapters.
 | `ObservationIngestor.ingest(source_id, observations)` | Entry-runtime callback for a selected push source → application | Validates each observation's source scope and optional reference, persists justified identity changes, applies association and alert lifecycle rules, and returns the ingestion outcome |
 | `IdentityRegistry.load()` / `save(snapshot)` | Application → persistence adapter | Loads/saves one private snapshot containing stable meter/channel identities, source references/associations, and the minimal validated technical alert-recovery state |
 | `MeterQuery.snapshot(scope)` | HA coordinator → application | Returns a read-only, source-neutral current snapshot suitable for HA projection |
-| `HistoricalMeasurementQuery.fetch(source_reference, window)` | History worker → application/source port | Retrieves normalized dated measurements for the reference's actual scope (meter/PDS, dwelling, or a supported account) for backfill/correction; it does not rely on the current snapshot |
+| `HistoricalMeasurementQuery.discover()` / `fetch(series, window, page)` | History engine → source adapter | Discovers supported scopes, series, bounds and capabilities; returns normalized measurements and explicit page/completeness or failure outcomes for the requested window |
+| `HistoryProgress.load(series)` / `save(series, state)` | History engine → progress persistence | Loads and saves versioned, isolated synchronization and recovery state without depending on the source or publication backend |
+| `HistoricalPublisher.publish(series, measurements, changes)` | History engine → publication adapter | Publishes normalized measurements and corrections idempotently under the destination's compatibility contract and reports an explicit outcome |
 | `MeasurementSelectionPolicy.select(candidates, resource, quantity_kind)` | Application service → policy | Selects only semantically compatible observations; concrete policy is specified in task 4 |
 
 A normalized measurement observation must include a source reference, resource,
@@ -380,7 +392,7 @@ sequenceDiagram
     Note over Runtime,Coordinator: Do not notify coordinator listeners
   else Processing error
     App-->>Runtime: Surface processing error
-    Runtime->>Runtime: Report sanitized error; keep subscription active
+    Runtime->>Runtime: Report sanitized error and keep subscription active
   end
 ```
 
@@ -537,10 +549,11 @@ reconciliation is introduced.
 - Persisted invalidation is binding-specific and terminal. It must record enough
   provenance to prevent automatic revival or reassignment, but must not rewrite
   historical measurements or existing Recorder statistics.
-- Persist only the minimal history-worker progress needed to resume or correct
-  external-statistic imports, using the existing private progress mechanism.
-  Treat those progress keys as migration-sensitive; they are not measurement
-  records.
+- Keep history progress behind its own port, independent of source, publication
+  and the identity registry. Initially preserve the current private Store
+  including its cached daily values as described in
+  [Historical measurements by source scope](#historical-measurements-by-source-scope).
+  Its progress keys are migration-sensitive, not universal domain identities.
 - Keep current normalized readings as runtime snapshots in memory. Rebuild
   them from OCEA or the selected future source after setup/reload; do not add a
   general-purpose measurement database without a demonstrated requirement.
@@ -572,7 +585,7 @@ reconciliation is introduced.
 | Pattern | Decision | Rationale |
 | --- | --- | --- |
 | Ports and Adapters | Use, narrowly | Keeps domain/application contracts independent from OCEA, MQTT, and Home Assistant while allowing existing adapters to be migrated incrementally |
-| Repository | Use only for durable identity and association state | Stable IDs and source associations must survive restart; do not add repositories for transient snapshots or normalized measurement history |
+| Repository | Use narrowly for durable identity/association state and the separate history-progress port | Recovery state must survive restart; do not add a repository for transient snapshots or a redundant measurement database |
 | Strategy | Define one selection-policy seam; defer implementations to task 4 | Source preference can vary by resource and observation kind; a single global priority is not justified |
 | Factory | Do not introduce a framework | Entry setup already owns a small, explicit composition root; constructors or focused helpers are sufficient |
 | Observer/event bus | Do not introduce a generic bus | The HA coordinator handles snapshot notifications and any selected push-source callback submits directly to the ingestion port; alert event semantics belong to task 6 |
@@ -609,13 +622,83 @@ dwelling/PDS or dwelling/fluid basis, not the domain meter identity.
 
 ### Historical measurements by source scope
 
-`HistoricalMeasurementQuery.fetch(source_reference, window)` dispatches using
-the reference's verified scope. A PDS reference fetches per-PDS history; a
-dwelling reference fetches the OCEA dwelling aggregate history for its fluid.
-Neither path fabricates a physical meter association. Other scopes, such as an
-account aggregate, are supported only if a source contract actually provides
-them. The resulting dated observations are published to the matching
-Recorder statistic series, not stored in a second measurement database.
+The history engine is initially an internal component of this integration,
+usable with OCEA alone. It depends only on normalized measurements and the
+contracts below, not OCEA identifiers, occupations, endpoints or response
+models, a transport protocol, Recorder, HA entities or coordinators. The HA
+runtime composes and starts/stops it; the engine owns its synchronization
+schedule and lifecycle. This is a focused extraction, not a generic framework.
+An independent shared Python package is deferred until another real integration
+needs the same behavior, stable contracts and ownership are agreed, and a
+separately justified migration and maintenance plan exists.
+
+The four responsibilities cooperate as follows:
+
+1. **Historical source adapter.** Discover actual scopes and series, expose
+   validated availability bounds and capabilities, fetch a requested window
+   and optional page, and normalize dated measurements with units, quantity,
+   time semantics, scope and provenance. Distinguish complete empty results
+   from partial or unavailable discovery and incomplete pages; translate
+   source errors into explicit outcomes, including retryable failures and
+   request-size limits. Bounds, pagination and correction support may differ
+   or be absent; the engine must not assume a capability that was not declared.
+   The OCEA adapter or an OCEA-specific policy validates all occupations,
+   including future overlaps, and derives non-overlapping available periods,
+   vacancies and installation bounds. The engine receives those validated
+   periods, not `OCEAOccupation`. A failed or partial discovery must not be
+   mistaken for an authoritative empty set or delete valid history.
+2. **Synchronization engine.** For each stable, source-qualified series and
+   independent availability interval, schedule bounded windows, backfill and
+   resume cursors, adapt chunks or paginate only where supported, retry with
+   backoff, recheck supported overlap/correction windows and isolate failures
+   between series. Process normalized results idempotently; do not treat a
+   missing measurement as zero or deletion without an explicit source
+   contract. Interval and boundary conventions are explicit, not assumed from
+   a particular API. Changed availability requires reconciliation against the
+   validated intervals, not merely removal of obsolete progress entries.
+3. **Progress persistence.** A separate port and adapter load/save versioned
+   state keyed by a stable opaque series identity with explicit source and
+   scope; period progress, cursors, chunk limits, retry count/next eligibility
+   and recheck position are isolated for dwellings, meters, channels or other
+   supported scopes. No OCEA identifier is a universal key. Validate state and
+   recover safely after interruption. Preserve the existing OCEA private Store,
+   its hashed dwelling key, statistic-ID series keys, period keys and persisted
+   values during initial extraction. Any format or key migration must specify
+   versioning, mapping, recovery on failure and backward compatibility where
+   possible, and be tested before activation. Do not retain raw source payloads
+   or create a redundant complete history database. The current Store also
+   caches daily values needed for corrections; keep or explicitly migrate
+   that data until an equivalent, tested recovery strategy exists.
+4. **Historical publication adapter.** Map normalized dated measurements to
+   the destination independently of the source and engine. The initial HA
+   adapter owns Recorder metadata, daily states and cumulative sums, updates
+   and corrections. Preserve existing PDS (`local_id` plus PDS, no fluid)
+   and dwelling (`local_id` plus fluid) statistic IDs, units, metadata,
+   existing historical series and Recorder ownership. Never merge PDS and
+   dwelling series or incompatible channels. Another backend is possible
+   later but is not implemented or required now.
+
+The publication contract must specify its durable acknowledgement and replay
+semantics; enqueuing a Recorder write is not by itself proof of durability.
+Do not advance durable progress past unacknowledged results unless persisted
+replay state ensures recovery. If publication and progress cannot be committed
+atomically, a crash between them must result in safe idempotent replay, not
+missing data or duplicated sums. Preserve current OCEA semantics for partial
+responses, adaptive HTTP 413 chunking, period-local retries, inclusive calendar
+boundaries, the last completed day, recent overlap, historical correction
+checks and independently failing series. Do not invent capabilities for other
+sources.
+
+OCEA PDS and dwelling references retain their actual source scope; neither
+requires a confirmed physical-meter association. Available periods limit
+requests and valid cached days, while a changed or removed period must not
+erase days still covered by another valid period. Current Recorder imports can
+update matching timestamps but do not delete previously published rows that
+later fall outside corrected periods or installation bounds. Therefore cache
+reconciliation alone cannot guarantee that Recorder contains no stale vacancy
+rows; a separate, explicitly designed and tested publication/cleanup task is
+required before claiming that guarantee. The extraction must not silently
+discard existing statistics or weaken correction behavior.
 
 ### Meter association and source selection
 
@@ -655,14 +738,12 @@ no OCEA/radio association is confirmed and radio-only devices stay unexposed.
  the canonical `Alert`, and emits `AlertEvent` only for meaningful lifecycle
  changes. The current `fuiteEstimee` behavior remains an estimate and is not
  promoted to an alert.
-- The history worker requests dated measurements for a source reference and
- period through `HistoricalMeasurementQuery`, which invokes the appropriate
- pull-source contract for its scope. It asks the Recorder adapter to publish
- the normalized results. Corrections and resume cursors remain supported;
- separate OCEA occupation periods still contribute to the same current
- dwelling/PDS series. Existing external statistic IDs are preserved unless a
- separately defined migration explicitly maps them; the core never calls
- Recorder directly.
+- The history engine queries the historical source for normalized dated
+ measurements and validated availability, records independent progress via
+ the progress port, and sends results to the publication adapter. Separate
+ OCEA occupation periods contribute to the same dwelling/PDS series.
+ Corrections, resume cursors and existing statistic IDs remain compatible;
+ the engine never calls Recorder directly.
 
 The private identity snapshot stores only the validated source identity/status
 needed for idempotence and restart recovery. It is not a durable collection of
@@ -688,12 +769,18 @@ permanent alert ledger is added.
    behind the source adapter. Preserve B2C request, cookie, PKCE, redirect, and
    User-Agent behavior; do not replace the authentication flow as part of this
    refactor.
-5. **Bridge Home Assistant projections.** Feed the coordinator and history
-   worker from domain snapshots. Preserve existing entity unique IDs,
+5. **Bridge Home Assistant projections and extract history progressively.**
+   Feed the coordinator from domain snapshots. Separate history source
+   discovery/fetching, synchronization mechanics, private progress and
+   Recorder publication from `history.py` behind the contracts above; do not
+   replace historical queries with current snapshots. Preserve existing entity unique IDs,
    current PDS IDs (`local_id` plus PDS, without fluid), dwelling aggregate
    IDs (dwelling plus fluid), private progress, and five-hour polling. Do not
    migrate these IDs to domain identities until the meter/channel/dwelling
-   mapping is defined and tested.
+   mapping is defined and tested. Retain the current Store format and cached
+   daily values initially; establish parity and restart/correction tests at
+   each extraction step. Any state migration and Recorder cleanup require
+   explicit, separately tested designs.
 6. **Implement the `wmbusmeters` path in task 8 only after verification.**
    Use direct subscription through Home Assistant's MQTT API. Verify the
    deployment contract first; preserve unload cleanup and keep unresolved

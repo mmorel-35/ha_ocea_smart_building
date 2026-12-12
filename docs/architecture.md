@@ -142,10 +142,11 @@ start and end. Meter installation dates retain their existing calendar-date
 interpretation.
 
 The resident model groups occupation records by `local_id`. History validates
-and sorts each dwelling's periods, rejects overlaps, honors inclusive end dates,
-and does not request consumption during vacant gaps. Each occupation period has
-independent persisted progress and retry state, while all periods for the same
-dwelling/PDS continue to contribute to the same external-statistics series.
+and sorts each dwelling's periods, rejects overlaps including future ones and
+invalid occupation data, honors inclusive end dates, and does not request
+consumption during vacant gaps. Each occupation period has independent persisted
+progress and retry state, while all periods for the same dwelling/PDS continue
+to contribute to the same external-statistics series.
 
 The coordinator ignores individual consumption readings with invalid or
 missing dates or values, warns without logging their contents, and aggregates
@@ -249,9 +250,11 @@ for the same PDS are not considered. Missing or invalid installation dates are
 warned about; with partially valid dates the minimum of those dates is used, which
 may be later than the true earliest installation. If no valid date or matching
 meter is available, requests fall back to the occupation start with a warning.
-Meter discovery remains cached until the integration is reloaded. If a request
-bound changes, stored values are retained while dwelling and PDS requests respect
-their current bounds, including after a selected meter is replaced. Display names
+Meter discovery remains cached until the integration is reloaded. When
+occupation or installation bounds change, the private cache retains days
+within the current effective bounds and removes days outside them. Existing
+Recorder rows outside those bounds are not deleted by cache reconciliation;
+their cleanup requires separate work. Display names
 include the dwelling ID, the fluid label and `consumption`; PDS names also
 include the serial number or a fallback derived from the PDS identity key.
 If the Store is absent or invalid, the manager can rebuild under the current
@@ -264,7 +267,7 @@ entry unload; `async_stop()` cancels and awaits its worker. The worker uses Home
 Assistant's background-task API, which also cancels it during Home Assistant
 shutdown. For each occupation period, it backfills inclusive ranges through
 calendar-year boundaries, bounded by the occupation end and last completed day.
-After an HTTP 413 response, it reduces and persists the per-series technical
+After an HTTP 413 response, it reduces and persists the per-period technical
 range limit without changing the calendar-year boundary; successful ranges
 advance that period's cursor to the following day. The legacy
 stored `chunk_days` value of 90 is treated as uncapped, even if it originally
@@ -284,8 +287,9 @@ also results in a 60-second delay. During entry unload, `async_stop()` awaits
 worker cancellation before the session is detached.
 The manager requests history only through the last completed day in its
 `Europe/Paris` calendar.
-Once a series catches up, it checks a three-day overlap daily and revisits older
-periods weekly using the same annual boundaries to find late corrections. When
+Once an open or not-yet-ended occupation catches up, it checks a three-day
+overlap daily and revisits older ranges weekly using the same annual boundaries
+to find late corrections. Completed closed periods are not rechecked. When
 OCEA returns a changed daily value, the manager recalculates and republishes
 cumulative sums from the first changed day onward. A missing date is not
 synthesized as zero or interpreted as a deletion. The API's maximum supported
@@ -294,6 +298,18 @@ integration-side period with a midnight UTC start and a `23:59:59.999Z` end.
 The observed portal uses midnight UTC for both bounds, but the server's
 end-boundary semantics and data consolidation cannot be established from the
 available offline examples.
+
+The target architecture separates an internal source-independent historical
+synchronization engine from source discovery/fetching, progress persistence,
+and publication. OCEA remains the only operational historical source; the HA
+Recorder adapter remains the initial publisher. The engine consumes normalized
+measurements and validated availability, not OCEA occupations or Recorder
+APIs. Initial extraction must preserve the existing private Store, progress
+keys, cached daily values and Recorder identities; any migration or cleanup
+requires an explicit tested design. A shared package is deferred unless a
+concrete second integration justifies stable interfaces and ownership. See
+[Task 3](architecture/task-3-target-architecture.md#historical-measurements-by-source-scope)
+for contracts, recovery and the progressive extraction path.
 
 The portal maps `Cetc` to kWh and sums consumption values for equivalences.
 The integration treats daily values from both dwelling and PDS endpoints as
