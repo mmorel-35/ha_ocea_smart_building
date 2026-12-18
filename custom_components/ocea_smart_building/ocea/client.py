@@ -24,6 +24,7 @@ from .models import (
     OCEADashboardData,
     OCEADeviceData,
     OCEADevicesRequest,
+    OCEADwellingAlert,
     OCEADwellingDetails,
     OCEADwellingFluids,
     OCEAPdsData,
@@ -37,6 +38,8 @@ from .models import (
 _LOGGER = logging.getLogger(__name__)
 _TIMEOUT = ClientTimeout(total=30)
 _ResponseT = TypeVar("_ResponseT", bound=Mapping[str, object])
+_AlertT = TypeVar("_AlertT")
+_ModelT = TypeVar("_ModelT")
 _KNOWN_FIELDS = frozenset({
     "resident", "occupations", "local", "adresse", "id", "logementId",
     "dateDebut", "dateFin", "prenom", "numeroRue", "complement", "codePostal",
@@ -52,6 +55,17 @@ _SAFE_VALUES = {
     }),
     "unite": frozenset({"m3", "kWh"}),
 }
+
+
+class OCEAValidatedItems(list[_ModelT]):
+    """Validated list items with a flag for records omitted as malformed."""
+
+    complete: bool
+
+    def __init__(self, items: list[_ModelT], *, complete: bool = True) -> None:
+        """Create a list result without changing its normal list behavior."""
+        super().__init__(items)
+        self.complete = complete
 
 
 class OCEAApiClient:
@@ -188,6 +202,13 @@ class OCEAApiClient:
         )
         return _validated_items(result, is_device_response, OCEADeviceData.from_api, "device")
 
+    async def get_current_dwelling_alerts(self, local_id: str) -> list[OCEADwellingAlert]:
+        """Read current alerts for a dwelling."""
+        result = await self._api_request(
+            "GET", f"/api/v1/local/{quote(local_id, safe='')}/alertes/encours"
+        )
+        return _alert_list(result, OCEADwellingAlert.from_api)
+
     async def get_pds_consumption(
         self, local_id: str, pds_id: str, payload: OCEAConsumptionRequest
     ) -> OCEAConsumptionSeries:
@@ -284,6 +305,13 @@ def _list_response(response: object) -> list[dict[str, object]]:
     return [_object_response(item) for item in response]
 
 
+def _alert_list(
+    response: object, convert: Callable[[Mapping[str, object]], _AlertT]
+) -> list[_AlertT]:
+    """Reject an incomplete alert list rather than reporting a false clear."""
+    return [convert(item) for item in _list_response(response)]
+
+
 def _validated_response(
     response: dict[str, object],
     validate: Callable[[dict[str, object]], TypeGuard[_ResponseT]],
@@ -294,22 +322,21 @@ def _validated_response(
     return response
 
 
-_ModelT = TypeVar("_ModelT")
-
-
 def _validated_items(
     response: object,
     validate: Callable[[dict[str, object]], TypeGuard[_ResponseT]],
     convert: Callable[[_ResponseT], _ModelT],
     kind: str,
-) -> list[_ModelT]:
+) -> OCEAValidatedItems[_ModelT]:
     """Validate a response list without discarding independent invalid items."""
     if not isinstance(response, list):
         raise OCEADataError("Invalid API list response")
     items: list[_ModelT] = []
+    complete = True
     for raw in response:
         try:
             items.append(convert(_validated_response(_object_response(raw), validate)))
         except OCEADataError:
             _LOGGER.warning("Ignoring an invalid OCEA %s", kind)
-    return items
+            complete = False
+    return OCEAValidatedItems(items, complete=complete)

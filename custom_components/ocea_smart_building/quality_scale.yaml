@@ -39,9 +39,8 @@ rules:
     status: exempt
     comment: The integration does not provide service actions.
   config-entry-unloading: done
-  docs-configuration-parameters:
-    status: exempt
-    comment: The integration does not provide an options flow.
+  # The beta option is documented in the README; full rule compliance needs review.
+  docs-configuration-parameters: todo
   docs-installation-parameters: done
   entity-unavailable: done
   integration-owner: done
@@ -69,15 +68,14 @@ rules:
   docs-supported-functions: done
   docs-troubleshooting: done
   docs-use-cases: done
-  # Initial discovery is cached; newly added meters require a reload.
-  dynamic-devices: todo
+  dynamic-devices: done
   entity-category:
     status: exempt
-    comment: All entities expose primary leak measurements.
+    comment: Entities expose primary meter measurements or current alert states.
   entity-device-class: done
   entity-disabled-by-default:
     status: exempt
-    comment: The integration's entities are primary leak measurements and are not noisy.
+    comment: The integration exposes primary meter measurements and current alert states.
   entity-translations: done
   exception-translations: todo
   icon-translations: todo

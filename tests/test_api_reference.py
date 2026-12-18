@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from custom_components.ocea_smart_building.ocea.alert_categories import (
+    OCEA_ALERT_CATEGORIES,
+)
 from scripts.validate_api_fixtures import fixture_schema_ref
 
 ROOT = Path(__file__).parents[1]
@@ -157,6 +160,28 @@ def test_reference_is_consistent(reference):
     validate_inventory(*reference)
 
 
+def test_every_openapi_property_has_a_description(reference):
+    """Every documented response and request field explains its purpose."""
+    _, _, spec = reference
+
+    def walk(value, path="$"):
+        if isinstance(value, dict):
+            for name, prop in value.get("properties", {}).items():
+                assert isinstance(prop, dict)
+                assert isinstance(prop.get("description"), str) and prop["description"].strip(), (
+                    f"Missing description for {path}/properties/{name}"
+                )
+            for key, child in value.items():
+                walk(child, f"{path}/{key}")
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                walk(child, f"{path}/{index}")
+
+    walk(spec)
+    for name, parameter in spec["components"]["parameters"].items():
+        assert parameter.get("description"), f"Missing description for parameter {name}"
+
+
 @pytest.mark.parametrize("direction", ["request", "response"])
 def test_observation_can_be_one_direction_without_a_fixture(reference, direction):
     """An observation need not cover both directions or have a fixture."""
@@ -236,53 +261,305 @@ def test_other_inventory_classifications_are_rejected(reference, classification)
         validate_inventory(inventory, coverage, spec)
 
 
-def test_documented_values_remain_open(reference):
-    """Known fluid, unit and granularity examples are not closed lists."""
+def test_openapi_documents_known_values_without_account_payloads(reference):
+    """Keep known categories while excluding captured account-specific values."""
     _, _, spec = reference
     schemas = spec["components"]["schemas"]
-    cases = (
-        (schemas["Fluid"], {"EauFroide", "Temperature", "Hygrometrie"}),
-        (schemas["ConsumptionUnit"], {"m3", "kWh"}),
-        (schemas["ConsumptionQuery"]["properties"]["granularity"], {"Day", "Month", "Hour"}),
-    )
-    for schema, expected in cases:
-        assert expected <= set(schema["examples"])
-        assert not {"enum", "const", "pattern", "not", "oneOf", "anyOf", "allOf"} & schema.keys()
+    assert set(schemas["Fluid"]["enum"]) == {
+        "Rfc", "Cetc", "Cetf", "EauChaude", "EauFroide", "Radiateur", "Gaz",
+        "Electricite", "NonApplicable", "Temperature", "Hygrometrie", "Air",
+        "Fioul", "Horaire", "DeltaP", "CO2", "Inconnu", None,
+    }
+    electricity_profile = spec["paths"]["/api/v1/resident/elecType"]["get"][
+        "responses"
+    ]["200"]["content"]["application/json"]["schema"]
+    assert electricity_profile["$ref"] == "#/components/schemas/ElectricityProfile"
+    assert set(schemas["ElectricityProfile"]["enum"]) == {
+        "ChauffageChauffeEau", "ChauffageNoChauffeEau",
+        "NoChauffageChauffeEau", "NoChauffageNoChauffeEau", "NoResponse",
+    }
+    assert set(schemas["ConsumptionUnit"]["enum"]) == {"m3", "kWh", None}
+    assert set(schemas["ReadingType"]["enum"]) == {
+        "NonApplicable", "Visuelle", "Radio", "Tele", None,
+    }
+    assert schemas["ConsumptionQuery"]["properties"]["granularity"]["enum"] == [
+        "Day", "Month", "Hour",
+    ]
+    distribution = schemas["Dwelling"]["properties"]["fluidesRestitues"]["items"][
+        "properties"
+    ]["typeDistribution"]
+    assert set(distribution["enum"]) == {
+        "NonApplicable", "CompteurDivisionnaire", "CompteGeneral",
+        "SousCompteurGeneral", "Sectorisation", None,
+    }
+    assert schemas["Alert"]["properties"]["niveau"]["enum"] == [
+        "Zero", "Un", "Deux", "Trois", "NonDetermine",
+    ]
+    api_alert_categories = set(schemas["Alert"]["properties"]["typeAlerte"]["enum"])
+    assert api_alert_categories == {
+        "Fuite", "Declipsage", "Depassement", "Residuel", "Autre",
+    }
+    assert api_alert_categories == {
+        value
+        for category in OCEA_ALERT_CATEGORIES
+        for value in category.api_values
+    }
+    assert set(schemas["ConsumptionItem"]["properties"]["type"]["enum"]) == {
+        "ConsommationResponse", "ConsommationEauResponse",
+        "ConsommationRfcResponse", None,
+    }
+    site_type = spec["paths"]["/api/v1/site/{codeSite}"]["get"]["responses"]["200"][
+        "content"
+    ]["application/json"]["schema"]["properties"]["type"]
+    assert set(site_type["enum"]) == {"Disabled", "Conso", "Documentaire"}
+    assert spec["components"]["parameters"]["fluideGroupe"]["schema"]["enum"] == [
+        "Eau", "Chauffage", "Thermique", "Electricite", "Gaz", "Temperature",
+        "Hygrometrie",
+    ]
+    assert set(
+        schemas["Resident"]["properties"]["occupations"]["items"]["properties"][
+            "typeOccupation"
+        ]["enum"]
+    ) == {"Proprietaire", "Occupant", None}
+
+    allowed_enums = {
+        ("components", "schemas", "Fluid"),
+        ("components", "schemas", "ElectricityProfile"),
+        ("components", "schemas", "ConsumptionUnit"),
+        ("components", "schemas", "ReadingType"),
+        ("components", "schemas", "Dwelling", "properties", "fluidesRestitues",
+         "items", "properties", "typeDistribution"),
+        ("components", "schemas", "ConsumptionQuery", "properties", "granularity"),
+        ("components", "schemas", "ConsumptionItem", "properties", "type"),
+        ("components", "schemas", "Alert", "properties", "niveau"),
+        ("components", "schemas", "Alert", "properties", "typeAlerte"),
+        ("paths", "/api/v1/site/{codeSite}", "get", "responses", "200", "content",
+         "application/json", "schema", "properties", "type"),
+        ("components", "parameters", "fluideGroupe", "schema"),
+        ("components", "schemas", "Resident", "properties", "occupations", "items",
+         "properties", "typeOccupation"),
+    }
+    found_enums = set()
+
+    def assert_no_payload_examples(value, path=()):
+        if isinstance(value, dict):
+            assert not {"example", "examples", "default"} & value.keys()
+            if "enum" in value:
+                found_enums.add(path)
+            for key, child in value.items():
+                assert_no_payload_examples(child, (*path, key))
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                assert_no_payload_examples(child, (*path, index))
+
+    assert_no_payload_examples(spec)
+    assert found_enums == allowed_enums
 
 
-def test_partial_response_types_preserve_client_variants(reference):
-    """Document accepted types without making optional fields mandatory."""
+def test_device_lookup_responses_use_shared_device_schema(reference):
+    """Document fields the portal reads from both device lookup operations."""
+    _, _, spec = reference
+    expected_ref = "#/components/schemas/DeviceList"
+    for path, method in (
+        ("/api/v1/local/{localId}/appareils", "get"),
+        ("/api/v1/local/appareils", "post"),
+    ):
+        response = spec["paths"][path][method]["responses"]["200"]
+        actual_ref = response["content"]["application/json"]["schema"]["$ref"]
+        assert actual_ref == expected_ref
+
+    assert set(spec["components"]["schemas"]["Device"]["properties"]) == {
+        "id", "pdsId", "numeroSerie", "fc", "datePose",
+    }
+
+
+def test_response_types_preserve_optional_fields_and_required_device_serial(reference):
+    """Keep optional fields distinct from the physical-device serial contract."""
     _, _, spec = reference
     schemas = spec["components"]["schemas"]
     expected = {
         "Pds": {
             "id": {"string"},
+            "emplacement": {"string", "null"},
             "fce": {"number", "null"},
         },
         "Device": {
+            "id": {"string"},
             "pdsId": {"string"},
+            "numeroSerie": {"string"},
             "datePose": {"string", "null"},
         },
         "ConsumptionItem": {
             "date": {"string", "null"},
             "valeur": {"number", "string", "null"},
+            "isEstimated": {"boolean", "null"},
             "consentement": {"boolean", "null"},
             "fuiteEstimee": {"number", "string", "null"},
+            "valeurCoefficientee": {"number", "string", "null"},
+            "emplacement": {"string", "null"},
         },
     }
     for name, fields in expected.items():
         schema = schemas[name]
         assert set(schema.get("required", [])) == (
-            {"id"} if name == "Pds" else {"pdsId"} if name == "Device" else set()
+            {"id"}
+            if name == "Pds"
+            else {"id", "pdsId", "numeroSerie"}
+            if name == "Device"
+            else set()
         )
         for field, types in fields.items():
             actual = schema["properties"][field]["type"]
             assert ({actual} if isinstance(actual, str) else set(actual)) == types
     assert "format" not in schemas["ConsumptionItem"]["properties"]["date"]
-    assert "type" not in schemas["ConsumptionItem"]["properties"]["isEstimated"]
     assert schemas["Resident"]["properties"]["consentement"]["$ref"].endswith("/Consent")
     assert schemas["Dwelling"]["properties"]["consentement"]["$ref"].endswith("/Consent")
     assert set(schemas["Consent"]["type"]) == {"object", "null"}
+
+
+@pytest.mark.parametrize("schema_name", ["Alert", "ThresholdAlert"])
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [("serial-1", True), ("", True), (None, True), (42, False), (True, False)],
+)
+def test_alert_serial_schema_matches_client(reference, schema_name, value, valid):
+    """Alert serial schemas are not confirmed wire contracts."""
+    from custom_components.ocea_smart_building.ocea import OCEADataError
+    from custom_components.ocea_smart_building.ocea.models import OCEADwellingAlert
+
+    field = reference[2]["components"]["schemas"][schema_name]["properties"][
+        "numeroSerieAppareil"
+    ]
+    validator = pytest.importorskip("jsonschema").Draft202012Validator(field)
+    assert validator.is_valid(value) is valid
+    if schema_name == "Alert":
+        if valid:
+            assert OCEADwellingAlert.from_api(
+                {"numeroSerieAppareil": value}
+            ).serial_number == value
+        else:
+            with pytest.raises(OCEADataError):
+                OCEADwellingAlert.from_api({"numeroSerieAppareil": value})
+
+
+@pytest.mark.parametrize("schema_name", ["Alert", "ThresholdAlert"])
+@pytest.mark.parametrize("name", ["dateDebut", "dateFin", "emplacementAppareil"])
+def test_alert_string_fields(reference, schema_name, name):
+    """Alert dates and device locations are nullable strings."""
+    field = reference[2]["components"]["schemas"][schema_name]["properties"][name]
+    validator = pytest.importorskip("jsonschema").Draft202012Validator(field)
+    assert validator.is_valid("2026-01-02")
+    assert validator.is_valid(None)
+    assert not validator.is_valid(42)
+    if name.startswith("date"):
+        assert "format" not in field
+
+
+@pytest.mark.parametrize(
+    ("schema_name", "name"),
+    [
+        ("ThresholdAlert", "volumeDepassement"),
+        ("ThresholdAlert", "seuil"),
+        ("Alert", "perteTotale"),
+        ("Alert", "debitMoyen"),
+        ("Comfort", "valeurMin"),
+        ("Comfort", "valeurAvg"),
+        ("Comfort", "valeurMax"),
+    ],
+)
+def test_inferred_decimal_fields(reference, schema_name, name):
+    """Inferred decimal quantities accept JSON numbers, not formatted text."""
+    schema = reference[2]["components"]["schemas"][schema_name]
+    fields = (
+        schema["properties"]["interieur"]["items"]["properties"]
+        if schema_name == "Comfort"
+        else schema["properties"]
+    )
+    validator = pytest.importorskip("jsonschema").Draft202012Validator(fields[name])
+    assert validator.is_valid(1)
+    assert validator.is_valid(1.5)
+    assert not validator.is_valid("1,5")
+    assert not validator.is_valid(True)
+    assert not validator.is_valid(None)
+
+
+def test_inferred_nullable_fields(reference):
+    """Provisional schemas model quantities and labels without assuming date formats."""
+    spec = reference[2]
+    paths = spec["paths"]
+    schemas = spec["components"]["schemas"]
+    goals = paths["/api/v1/objectif"]["get"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]["properties"]
+    dashboard = paths["/api/v1/local/{localId}/dashboard/mesures"]["get"]["responses"][
+        "200"
+    ]["content"]["application/json"]["schema"]["items"]["properties"]
+    insights = paths["/api/v1/local/{localId}/maitriser/{fluideGroupe}"]["get"][
+        "responses"
+    ]["200"]["content"]["application/json"]["schema"]["properties"]
+    breakdown = insights["consos"]["items"]["properties"]
+    dwelling = schemas["Dwelling"]["properties"]
+    local = dwelling["local"]["properties"]
+    comfort = schemas["Comfort"]["properties"]["interieur"]["items"]["properties"]
+    groups = [
+        (goals, ("eauFroide", "eauChaude"), 1.5, "1,5"),
+        (dashboard, ("moyenne",), 1.5, "1,5"),
+        (insights, ("valuePerMonth", "valuePerDay"), 1.5, "1,5"),
+        (breakdown, ("value",), 1.5, "1,5"),
+        (dwelling, ("surface",), 1.5, "1,5"),
+        (local, ("surface",), 1.5, "1,5"),
+        (dashboard, ("unite", "dateDerniereReleve"), "value", 42),
+        (insights, ("consoStart", "unite"), "value", 42),
+        (breakdown, ("consoLabel",), "value", 42),
+        (dwelling, ("referenceClient",), "value", 42),
+        (comfort, ("datePeriode", "unite"), "value", 42),
+    ]
+    validator = pytest.importorskip("jsonschema").Draft202012Validator
+    for fields, names, valid, invalid in groups:
+        for name in names:
+            field = fields[name]
+            assert validator(field).is_valid(valid)
+            assert validator(field).is_valid(None)
+            assert not validator(field).is_valid(invalid)
+            if name in {"dateDerniereReleve", "consoStart", "datePeriode"}:
+                assert "format" not in field
+
+
+def test_external_identity_remains_unconstrained(reference):
+    """An observed null does not establish a non-null identity representation."""
+    resident = reference[2]["components"]["schemas"]["Resident"]["properties"]
+    validator = pytest.importorskip("jsonschema").Draft202012Validator
+    for field in (resident["externalIdentity"], resident["resident"]["properties"]["externalIdentity"]):
+        assert validator(field).is_valid(None)
+        assert validator(field).is_valid("opaque")
+        assert validator(field).is_valid({"unknown": "shape"})
+
+
+@pytest.mark.parametrize(
+    ("name", "valid", "invalid"),
+    [
+        ("isEstimated", [True, False, None], [0, "true", {}, []]),
+        ("emplacement", ["Kitchen", "", None], [1, False, {}, []]),
+        ("valeurCoefficientee", [1, 1.5, "1,5", None], [False, {}, []]),
+    ],
+)
+def test_consumption_field_types(reference, name, valid, invalid):
+    """Validate documented types independently of the client's permissive fallback."""
+    field = reference[2]["components"]["schemas"]["ConsumptionItem"]["properties"][name]
+    validator = pytest.importorskip("jsonschema").Draft202012Validator(field)
+    assert all(validator.is_valid(value) for value in valid)
+    assert all(not validator.is_valid(value) for value in invalid)
+
+
+def test_dwelling_client_reference_type(reference):
+    """The Go client reads a dwelling client reference as a string."""
+    field = reference[2]["components"]["schemas"]["Dwelling"]["properties"]["local"][
+        "properties"
+    ]["referenceClient"]
+    validator = pytest.importorskip("jsonschema").Draft202012Validator(field)
+    assert validator.is_valid("reference")
+    assert validator.is_valid(None)
+    assert not validator.is_valid(42)
 
 
 def test_resource_identifier_formats(reference):
@@ -320,7 +597,9 @@ def test_required_identity_and_address_contracts(reference):
         (dwelling["properties"]["local"], "id", "string"),
         (dwelling["properties"]["local"], "adresse", "object"),
         (schemas["Pds"], "id", "string"),
+        (schemas["Device"], "id", "string"),
         (schemas["Device"], "pdsId", "string"),
+        (schemas["Device"], "numeroSerie", "string"),
     ]
     for parent, key, expected_type in required_fields:
         assert key in parent["required"]
@@ -351,8 +630,23 @@ def test_presentation_fields_allow_null(reference):
          [{"local": {"adresse": {}}}, {"local": {"id": "dwelling-id"}},
           {"local": {"id": "dwelling-id", "adresse": None}}]),
         ("Pds", {"id": "ID-796"}, [{}, {"id": None}, {"id": "  "}, {"id": 123}]),
-        ("Device", {"pdsId": "ID-796"},
-         [{}, {"pdsId": None}, {"pdsId": ""}, {"pdsId": 123}]),
+        (
+            "Device",
+            {"id": "device-1", "pdsId": "ID-796", "numeroSerie": "SERIAL-1"},
+         [
+             {},
+             {"id": None, "pdsId": "ID-796", "numeroSerie": "SERIAL-1"},
+             {"id": "", "pdsId": "ID-796", "numeroSerie": "SERIAL-1"},
+             {"id": 123, "pdsId": "ID-796", "numeroSerie": "SERIAL-1"},
+             {"id": "device-1"},
+             {"id": "device-1", "pdsId": None, "numeroSerie": "SERIAL-1"},
+             {"id": "device-1", "pdsId": "", "numeroSerie": "SERIAL-1"},
+             {"id": "device-1", "pdsId": "ID-796"},
+             {"id": "device-1", "pdsId": "ID-796", "numeroSerie": None},
+             {"id": "device-1", "pdsId": "ID-796", "numeroSerie": ""},
+             {"id": "device-1", "pdsId": "ID-796", "numeroSerie": "  "},
+             {"id": "device-1", "pdsId": "ID-796", "numeroSerie": 42},
+         ]),
     ],
 )
 def test_schemas_reject_incomplete_business_identity(reference, schema_name, valid, invalid):
@@ -442,7 +736,12 @@ def test_observed_field_schema_and_parser_behavior(reference, group, key, value)
             )
             OCEAMeter.from_api(
                 {"id": pds_id},
-                {"pdsId": "PDS_DEVICE_REDACTED", key: value},
+                {
+                    "id": "DEVICE_REDACTED",
+                    "pdsId": "PDS_DEVICE_REDACTED",
+                    "numeroSerie": "SERIAL_REDACTED",
+                    key: value,
+                },
             )
     except OCEAApiError:
         valid_python = False

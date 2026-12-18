@@ -22,7 +22,9 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.event import async_call_later
 
+from .alert_coordinator import OCEADwellingAlertCoordinator
 from .const import (
+    CONF_ALERTS_BETA,
     CONF_KNOWN_LOCAL_IDS,
     CONF_LOCAL_ID,
     DEFAULT_SCAN_INTERVAL,
@@ -314,6 +316,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OCEAConfigEntry) -> bool
     try:
         retry_discovery = False
         temporary_failure = False
+        initial_coordinator_failure = False
         configured_ids = {
             subentry.data[CONF_LOCAL_ID] for subentry in valid_subentries.values()
         }
@@ -358,6 +361,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OCEAConfigEntry) -> bool
                 raise
             except ConfigEntryNotReady:
                 temporary_failure = True
+                initial_coordinator_failure = True
                 _LOGGER.warning(
                     "Unable to initialize OCEA dwelling %s; it will remain unavailable",
                     subentry_id,
@@ -382,8 +386,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: OCEAConfigEntry) -> bool
             )
 
         if entry.subentries and not initialized and temporary_failure:
-            raise ConfigEntryNotReady("No OCEA dwelling could be initialized")
+            configured_runtime_ids = {
+                dwelling.local_id for dwelling in dwellings.values()
+            }
+            alerts_can_start_without_consumption = (
+                entry.options.get(CONF_ALERTS_BETA, False)
+                and initial_coordinator_failure
+                and configured_ids <= configured_runtime_ids
+            )
+            if not alerts_can_start_without_consumption:
+                raise ConfigEntryNotReady("No OCEA dwelling could be initialized")
         entry.runtime_data = OCEAAccountRuntime(session, client, dwellings, known_dwellings)
+        if entry.options.get(CONF_ALERTS_BETA, False):
+            for dwelling in dwellings.values():
+                dwelling.alerts = OCEADwellingAlertCoordinator(
+                    hass, entry, client, dwelling.local_id
+                )
+            await asyncio.gather(
+                *(dwelling.alerts.async_refresh() for dwelling in dwellings.values() if dwelling.alerts),
+            )
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         for dwelling in dwellings.values():
             dwelling.history.async_start()

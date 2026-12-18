@@ -14,9 +14,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import PDS_FLUID_METADATA
 from .coordinator import OCEAConfigEntry, OCEADataUpdateCoordinator
+from .devices import meter_device_info
 from .entity import (
     OCEAMeterEntity,
-    meter_device_info,
     meter_entity_unique_id,
 )
 from .ocea import OCEAMeter
@@ -116,7 +116,6 @@ async def async_setup_entry(
             )
         )
 
-
 class OCEAMeterSensor(OCEAMeterEntity, SensorEntity):
     """Representation of an estimated leak for one water meter."""
 
@@ -135,7 +134,7 @@ class OCEAMeterSensor(OCEAMeterEntity, SensorEntity):
         self._attr_unique_id = meter_entity_unique_id(
             local_id, meter, description.key
         )
-        self._attr_device_info = meter_device_info(local_id, meter)
+        self._attr_device_info = meter_device_info(meter)
 
     @property
     def native_value(self) -> float | None:

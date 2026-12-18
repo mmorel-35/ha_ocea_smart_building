@@ -9,9 +9,10 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from custom_components.ocea_smart_building.coordinator import OCEAMeterReading
-from custom_components.ocea_smart_building.entity import meter_device_info
+from custom_components.ocea_smart_building.devices import meter_device_info
 from custom_components.ocea_smart_building.ocea import (
     OCEAApiError,
+    OCEADataError,
     OCEAMeter,
     OCEAPds,
     OCEAResidentIdentityError,
@@ -23,6 +24,7 @@ from custom_components.ocea_smart_building.ocea.models import (
     OCEADashboardData,
     OCEADeviceData,
     OCEADwelling,
+    OCEADwellingAlert,
     OCEADwellingDetails,
     OCEADwellingFluids,
     OCEADwellingReference,
@@ -102,7 +104,7 @@ def test_optional_consumption_numbers_are_typed_and_invalid_values_are_reported(
     assert corrected.corrected_value == Decimal("1.50")
     assert isinstance(water, OCEAWaterConsumptionData)
     assert water.estimated_leak is None
-    assert "Invalid optional consumption value" in caplog.text
+    assert "Invalid optional numeric value" in caplog.text
     assert "private-value" not in caplog.text
 
 
@@ -163,6 +165,7 @@ def test_meter_model_links_pds_and_device() -> None:
             "fluide": "EauFroide",
         },
         {
+            "id": "device-cold-1",
             "pdsId": "pds-cold-1",
             "numeroSerie": "SERIAL-1",
             "datePose": "2023-07-07T00:00:00Z",
@@ -170,23 +173,187 @@ def test_meter_model_links_pds_and_device() -> None:
     )
 
     assert meter.pds.id == "pds-cold-1"
+    assert meter.device_id == "device-cold-1"
     assert meter.serial_number == "SERIAL-1"
     assert meter.identifier == "pds-cold-1"
-    assert meter_device_info("local-123", meter)["translation_placeholders"] == {
-        "meter_identity": "SERIAL-1 (PDS pds-cold-1)"
+    device_info = meter_device_info(meter)
+    assert device_info is not None
+    assert device_info["identifiers"] == {
+        ("ocea_smart_building", "device-cold-1")
     }
+    assert device_info["serial_number"] == "SERIAL-1"
+    assert device_info["suggested_area"] == "autre"
+    assert device_info["translation_key"] == "meter"
+    assert device_info["translation_placeholders"] == {"serial_number": "SERIAL-1"}
+    assert device_info.get("manufacturer") is None
+    assert device_info.get("model") is None
+    assert device_info.get("hw_version") is None
+    assert device_info.get("sw_version") is None
 
 
-def test_meter_display_name_falls_back_to_pds_id() -> None:
-    """Test meter naming remains useful without a serial number."""
+def test_meter_without_associated_device_has_no_physical_device_descriptor() -> None:
+    """Do not substitute a PDS identity when no device is associated."""
     meter = OCEAMeter.from_api(
         {"id": "pds-cold-1", "fluide": "EauFroide"},
         None,
     )
 
-    assert meter_device_info("local-123", meter)["translation_placeholders"] == {
-        "meter_identity": "PDS pds-cold-1"
-    }
+    assert meter_device_info(meter) is None
+
+
+def test_device_model_keeps_device_and_pds_ids_separate() -> None:
+    device = OCEADeviceData.from_api(
+        {
+            "id": "device-1",
+            "pdsId": "pds-1",
+            "numeroSerie": "SERIAL-1",
+            "datePose": "2023-07-07",
+        }
+    )
+    assert device.device_id == "device-1"
+    assert device.pds_id == "pds-1"
+    assert device.serial_number == "SERIAL-1"
+    assert device.installation_date == "2023-07-07"
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        {"pdsId": "pds-1"},
+        {"id": None, "pdsId": "pds-1"},
+        {"id": "", "pdsId": "pds-1"},
+        {"id": "  ", "pdsId": "pds-1"},
+        {"id": 42, "pdsId": "pds-1"},
+    ],
+)
+def test_device_requires_a_nonempty_string_identity(device: dict) -> None:
+    with pytest.raises(OCEAApiError, match="device identifier"):
+        OCEADeviceData.from_api(device)
+    with pytest.raises(OCEAApiError, match="device identifier"):
+        OCEAMeter.from_api({"id": "pds-1"}, device)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        {"id": "device-1", "pdsId": "pds-1"},
+        {"id": "device-1", "pdsId": "pds-1", "numeroSerie": None},
+        {"id": "device-1", "pdsId": "pds-1", "numeroSerie": ""},
+        {"id": "device-1", "pdsId": "pds-1", "numeroSerie": " \t "},
+        {"id": "device-1", "pdsId": "pds-1", "numeroSerie": 42},
+        {"id": "device-1", "pdsId": "pds-1", "numeroSerie": True},
+    ],
+)
+def test_physical_device_requires_nonempty_string_serial(device: dict) -> None:
+    """Reject physical-device records without a valid serial number."""
+    with pytest.raises(OCEADataError, match="device serial number"):
+        OCEADeviceData.from_api(device)
+    with pytest.raises(OCEADataError, match="device serial number"):
+        OCEAMeter.from_api({"id": "pds-1"}, device)
+
+
+def test_pds_without_device_is_valid_without_a_serial_number() -> None:
+    """A PDS remains valid when no physical device is associated."""
+    pds = OCEAPdsData.from_api({"id": "pds-1", "emplacement": "Cuisine"})
+    meter = pds.as_meter(None)
+
+    assert meter.pds.id == "pds-1"
+    assert meter.pds.location == "Cuisine"
+    assert meter.device_id is None
+    assert meter.serial_number is None
+    assert meter.device_suggested_area is None
+
+
+@pytest.mark.parametrize(
+    ("location", "expected_area"),
+    [(None, "autre"), ("", "autre"), ("Salon", "Salon")],
+)
+def test_physical_device_uses_pds_location_as_suggested_area(
+    location: str | None, expected_area: str
+) -> None:
+    """Use a PDS location or the documented fallback for physical devices."""
+    pds = OCEAPdsData.from_api({
+        "id": "pds-1",
+        "fluide": "EauFroide",
+        "emplacement": location,
+    })
+    meter = pds.as_meter(
+        OCEADeviceData.from_api({
+            "id": "device-1",
+            "pdsId": "pds-1",
+            "numeroSerie": "SERIAL-1",
+        }),
+    )
+
+    assert meter.device_suggested_area == expected_area
+
+
+def test_dwelling_alert_typed_model() -> None:
+    dwelling_alert = OCEADwellingAlert.from_api({
+        "typeAlerte": "Fuite",
+        "numeroSerieAppareil": "SERIAL-1",
+        "fluide": "EauFroide",
+        "dateDebut": "2026-01-02",
+        "dateFin": "2026-01-03T12:30:00+02:00",
+        "niveau": "Deux",
+        "perteTotale": 1.25,
+        "debitMoyen": 0.5,
+    })
+    assert dwelling_alert.category == "Fuite"
+    assert dwelling_alert.level == "Deux"
+    assert dwelling_alert.start_date == date(2026, 1, 2)
+    assert dwelling_alert.end_date == datetime(
+        2026, 1, 3, 12, 30, tzinfo=timezone(timedelta(hours=2))
+    )
+    assert dwelling_alert.total_loss == Decimal("1.25")
+    assert dwelling_alert.average_flow == Decimal("0.5")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-01-02T12:30:00+02:00", datetime(2026, 1, 2, 12, 30, tzinfo=timezone(timedelta(hours=2)))),
+        ("2026-01-02T12:30:00", datetime(2026, 1, 2, 12, 30, tzinfo=ZoneInfo("Europe/Paris"))),
+        ("2026-01-02", date(2026, 1, 2)),
+    ],
+)
+def test_dwelling_alert_dates_keep_timezone(value: str, expected: date | datetime) -> None:
+    alert = OCEADwellingAlert.from_api({
+        "dateDebut": value,
+        "dateFin": None,
+    })
+    assert alert.start_date == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2026-03-29T02:30:00", "2026-10-25T02:30:00", "not-a-date"],
+)
+def test_dwelling_alert_invalid_or_dst_ambiguous_dates_are_none(value: str) -> None:
+    alert = OCEADwellingAlert.from_api({"dateDebut": value})
+    assert alert.start_date is None
+    assert alert.start_date_invalid
+
+
+def test_dwelling_alert_absent_and_invalid_numeric_values_are_distinct() -> None:
+    absent = OCEADwellingAlert.from_api({"perteTotale": None})
+    invalid = OCEADwellingAlert.from_api({"perteTotale": "not-a-number"})
+    assert absent.total_loss is None
+    assert absent.total_loss_invalid is False
+    assert invalid.total_loss is None
+    assert invalid.total_loss_invalid is True
+
+
+@pytest.mark.parametrize(
+    ("model", "payload"),
+    [
+        (OCEADwellingAlert, {"typeAlerte": 42}),
+        (OCEADwellingAlert, {"dateDebut": 42}),
+    ],
+)
+def test_invalid_alert_fields_raise_data_error(model, payload) -> None:
+    with pytest.raises(OCEAApiError, match="Invalid"):
+        model.from_api(payload)
 
 
 def test_meter_reading_can_be_unavailable() -> None:
@@ -207,7 +374,12 @@ def test_meter_keeps_ocea_device_factor() -> None:
     """Test the device correction factor is retained when provided."""
     meter = OCEAMeter.from_api(
         {"id": "pds-cold-1", "fluide": "EauFroide"},
-        {"pdsId": "pds-cold-1", "fc": 1.25},
+        {
+            "id": "device-cold-1",
+            "pdsId": "pds-cold-1",
+            "numeroSerie": "SERIAL-1",
+            "fc": 1.25,
+        },
     )
 
     assert meter.correction_factor == 1.25
@@ -243,7 +415,15 @@ def test_meter_reading_keeps_consumption_metadata() -> None:
 def test_invalid_device_fields_are_explicit_errors(field: str, value: object) -> None:
     """Reject invalid response types without including field values in errors."""
     with pytest.raises(OCEAApiError, match="Invalid"):
-        OCEAMeter.from_api({"id": "pds-1"}, {"pdsId": "pds-1", field: value})
+        OCEAMeter.from_api(
+            {"id": "pds-1"},
+            {
+                "id": "device-1",
+                "pdsId": "pds-1",
+                "numeroSerie": "SERIAL-1",
+                field: value,
+            },
+        )
 
 
 def test_invalid_pds_factor_is_an_explicit_error() -> None:
@@ -337,9 +517,14 @@ def test_technical_resource_identifiers_preserve_non_v4_and_opaque_values(
     """PDS identifiers remain opaque strings when matching device responses."""
     meter = OCEAMeter.from_api(
         {"id": identifier},
-        {"id": [], "pdsId": identifier},
+        {
+            "id": "device-opaque",
+            "pdsId": identifier,
+            "numeroSerie": "SERIAL-1",
+        },
     )
     assert meter.pds.id == identifier
+    assert meter.device_id == "device-opaque"
 
 
 def test_unused_resource_identifiers_do_not_reject_usable_data() -> None:
@@ -395,7 +580,9 @@ def test_required_identifiers_are_rejected(value: object) -> None:
     with pytest.raises(OCEAApiError):
         OCEAPdsData.from_api({"id": value})
     with pytest.raises(OCEAApiError):
-        OCEADeviceData.from_api({"pdsId": value})
+        OCEADeviceData.from_api({
+            "id": "device-1", "pdsId": value, "numeroSerie": "SERIAL-1"
+        })
     with pytest.raises(OCEAApiError):
         OCEAPds.from_api({"id": value})
 
@@ -425,7 +612,9 @@ def test_non_uuid_business_identifiers_are_accepted() -> None:
         "local": {"id": "dwelling-opaque", "adresse": {}}
     })
     pds = OCEAPdsData.from_api({"id": "ID-796"})
-    device = OCEADeviceData.from_api({"pdsId": "ID-796"})
+    device = OCEADeviceData.from_api({
+        "id": "device-796", "pdsId": "ID-796", "numeroSerie": "SERIAL-796"
+    })
     assert resident.id == "resident-opaque"
     assert resident.dwellings[0].id == details.id == "dwelling-opaque"
     assert pds.as_meter(device).identifier == device.pds_id == "ID-796"
@@ -440,10 +629,13 @@ def test_business_identifiers_are_trimmed_consistently() -> None:
         "local": {"id": " OCEADwelling-X ", "adresse": {}}
     })
     pds = OCEAPdsData.from_api({"id": " PDS-X "})
-    device = OCEADeviceData.from_api({"pdsId": " PDS-X "})
+    device = OCEADeviceData.from_api({
+        "id": " device-x ", "pdsId": " PDS-X ", "numeroSerie": "SERIAL-X"
+    })
     assert resident.id == "Resident-X"
     assert resident.dwellings[0].id == details.id == "OCEADwelling-X"
     assert pds.as_meter(device).identifier == "PDS-X"
+    assert device.device_id == " device-x "
 
 
 @pytest.mark.parametrize(
@@ -535,7 +727,14 @@ def test_dwellings_with_same_address_stay_distinct_in_local_id_map() -> None:
     assert len(known) == 2
 
 
-@pytest.mark.parametrize("device", [{}, {"pdsId": None}, {"pdsId": "other"}])
+@pytest.mark.parametrize(
+    "device",
+    [
+        {"id": "device-1"},
+        {"id": "device-1", "pdsId": None, "numeroSerie": "SERIAL-1"},
+        {"id": "device-1", "pdsId": "other", "numeroSerie": "SERIAL-1"},
+    ],
+)
 def test_meter_rejects_missing_or_mismatched_device_pds(device: dict) -> None:
     with pytest.raises(OCEAApiError, match="PDS identifier"):
         OCEAMeter.from_api({"id": "ID-796"}, device)
@@ -605,15 +804,25 @@ def test_dwelling_address_ignores_invalid_optional_fields(key: str, value: objec
 
 def test_unused_meter_metadata_is_ignored() -> None:
     pds = OCEAPds.from_api({"id": "ID-796", "fluide": "EauFroide", "code": 123})
-    device = OCEADeviceData.from_api({"id": [], "pdsId": "ID-796"})
+    device = OCEADeviceData.from_api({
+        "id": "device-796", "pdsId": "ID-796", "numeroSerie": "SERIAL-796"
+    })
     meter = OCEAMeter.from_api(
         {"id": "ID-796", "fluide": "EauFroide", "code": {}},
-        {"id": [], "pdsId": "ID-796"},
+        {
+            "id": "device-796",
+            "pdsId": "ID-796",
+            "numeroSerie": "SERIAL-796",
+        },
     )
 
     assert pds == OCEAPds(id="ID-796", fluid="EauFroide")
     assert device.pds_id == "ID-796"
-    assert meter == OCEAMeter(pds=OCEAPds(id="ID-796", fluid="EauFroide"))
+    assert meter == OCEAMeter(
+        pds=OCEAPds(id="ID-796", fluid="EauFroide"),
+        device_id="device-796",
+        serial_number="SERIAL-796",
+    )
 
 
 def test_invalid_occupations_do_not_hide_valid_dwellings() -> None:

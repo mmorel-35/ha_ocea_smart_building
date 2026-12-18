@@ -3,7 +3,7 @@ version: 1
 operations:
   - {id: getComfortMeasurements, status: not_implemented}
   - {id: getConsumptionInsights, status: not_implemented}
-  - {id: getCurrentDwellingAlerts, status: not_implemented}
+  - {id: getCurrentDwellingAlerts, status: partially_implemented, methods: [get_current_dwelling_alerts]}
   - {id: getCurrentThresholdAlerts, status: not_implemented}
   - id: getDashboardConsumption
     status: implemented

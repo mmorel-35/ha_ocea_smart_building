@@ -17,6 +17,7 @@ UA = (
 
 # Config keys
 CONF_LOCAL_ID = "local_id"
+CONF_ALERTS_BETA = "alerts_beta"
 CONF_KNOWN_LOCAL_IDS = "known_local_ids"
 LEGACY_TRANSITION_KEY = "identity_migration"
 SUBENTRY_TYPE_DWELLING = "dwelling"
@@ -28,6 +29,7 @@ PASSWORD_NOT_CHANGED = "__**password_not_changed**__"
 
 # Defaults
 DEFAULT_SCAN_INTERVAL = 18000  # 5 hours
+DEFAULT_ALERT_SCAN_INTERVAL = 900  # 15 minutes
 
 @dataclass(frozen=True, slots=True)
 class PdsFluidMetadata:

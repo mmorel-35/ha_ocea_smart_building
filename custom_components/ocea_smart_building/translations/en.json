@@ -63,6 +63,16 @@
       "reauth_successful": "Re-authentication was successful"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Experimental features",
+        "data": {
+          "alerts_beta": "Enable OCEA alerts (beta)"
+        }
+      }
+    }
+  },
   "issues": {
     "legacy_entry": {
       "title": "Incompatible old OCEA configuration",
@@ -123,15 +133,36 @@
     "binary_sensor": {
       "fuite": {
         "name": "Leak detected"
+      },
+      "dwelling_alert": {
+        "name": "Dwelling alerts"
+      },
+      "device_leak_alert": {
+        "name": "Leak alert"
+      },
+      "device_unclipping_alert": {
+        "name": "Unclipping alert"
+      },
+      "device_threshold_exceeded_alert": {
+        "name": "Threshold exceeded"
+      },
+      "device_residual_alert": {
+        "name": "Residual alert"
+      },
+      "device_other_alert": {
+        "name": "Other alert"
+      },
+      "device_unknown_alert": {
+        "name": "Unknown alert category"
+      },
+      "threshold_alert": {
+        "name": "Threshold alert"
       }
     }
   },
   "device": {
-    "local": {
-      "name": "OCEA - Dwelling {local_id}"
-    },
     "meter": {
-      "name": "OCEA - Meter {meter_identity}"
+      "name": "Meter {serial_number}"
     }
   },
   "system_health": {

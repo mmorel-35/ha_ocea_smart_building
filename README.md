@@ -78,6 +78,80 @@ dwelling and aggregates per-meter reading availability across loaded account
 entries. After a failed update, cached readings for that dwelling are counted as
 unavailable until its next successful update.
 
+### Experimental OCEA alerts
+
+In the integration's options, **Enable OCEA alerts (beta)** is off by default.
+Enable it to read the current alert feed for each dwelling. Disable it to stop
+requesting these feeds and remove their entities from the running integration.
+Home Assistant may retain their entity-registry entries as unavailable so they
+can be restored if the option is enabled again. Credentials are unchanged.
+
+The dwelling alert binary sensor reports any current alert, including categories
+the integration does not recognize.
+For each validated physical device, category-specific alert sensors are created
+for the portal-declared categories `Fuite`, `Declipsage`, `Depassement`,
+`Residuel`, and `Autre`, plus an `unknown` fallback. These map to stable English
+keys (`leak`, `unclipping`, `threshold_exceeded`, `residual`, and `other`);
+unknown labels share the fallback sensor. Alerts are matched by exact serial number against devices
+in the same dwelling, with checks against known fluid values and installation
+dates; a missing or `Inconnu` fluid does not block an exact serial match.
+The portal code does not establish a category-to-fluid compatibility matrix,
+so no category is suppressed based on fluid.
+Unmatched alerts remain visible on the dwelling sensor.
+Device-level states are `unknown` when an alert of that category cannot be
+assigned confidently or the inventory is incomplete. An empty, successfully
+fetched feed reports `off`; a failed feed is `unavailable`.
+The dwelling binary sensor exposes active alerts in an `alerts` attribute only
+when useful OCEA metadata is available. It includes OCEA start and end dates,
+level, total loss and average flow. Category, serial number and location are
+already represented by the entity or associated device and are not duplicated.
+Device binary sensors expose only alerts matched reliably to that device.
+
+An OCEA date with an explicit timezone is preserved with that offset. A date
+without a timezone follows the confirmed OCEA convention of Europe/Paris;
+ambiguous or nonexistent daylight-saving times are not guessed. A date-only
+value is a calendar date interpreted at midnight in Europe/Paris. Invalid or
+missing dates are not replaced.
+
+A PDS with multiple physical devices is not represented as one physical meter.
+Consumption entities remain scoped to their dwelling and PDS, while device
+alert entities and device registry entries use OCEA's `device.id`. The
+integration requires a nonempty `device.id`; it is never inferred from `pdsId`.
+If one device ID is returned for multiple PDS in a dwelling, those records are
+treated as one physical device only when their matching metadata agrees.
+`device.id` is currently the Home Assistant physical-device identifier. Captures
+show UUID v4 values, but no independent API contract establishing global
+uniqueness or long-term stability has been verified. An opaque string is
+therefore accepted and the identity should be treated as a prudent integration
+assumption rather than a proven global contract. A change or reuse of this ID
+could leave old devices orphaned or merge devices incorrectly in the Device
+Registry; no automatic migration is claimed by the integration.
+The historical leak entity unique IDs are retained as
+`{DOMAIN}_{local_id}_{meter.identifier}_fuite_detectee` and
+`{DOMAIN}_{local_id}_{meter.identifier}_fuite`. New alert entities use separate,
+category-specific IDs and never reuse these leak IDs.
+Malformed or ambiguous device inventory remains incomplete rather than creating
+a fallback physical device. Device discovery refreshes every five hours; failed
+or incomplete refreshes retain the last valid inventory.
+
+As a beta assumption, an HTTP 200 response with an empty list means no current
+alerts in that feed. An HTTP 204, invalid response or request failure instead
+makes that feed unavailable; consumption updates and other alert feeds remain
+independent. Alert feeds poll every 15 minutes, while consumption and device
+inventory poll every five hours, so alerts are not real-time. OCEA alerts are
+distinct from the existing estimated leak sensors. No alert history,
+occurrence events or notifications are created.
+When all configured dwellings are resolved, a temporary initial consumption
+failure does not prevent the beta alert feeds from loading; consumption remains
+unavailable until its coordinator refresh succeeds.
+
+To notify yourself, create a Home Assistant automation with the desired alert
+binary sensor changing from `off` to `on` and your chosen notification action.
+This only notifies on that transition, not when an alert is already active
+at startup or when a sensor recovers from an unknown or unavailable state.
+Do not include account details, meter serial numbers or captured API responses
+when reporting feedback.
+
 ### Water meters
 
 The integration imports an external statistic for each cold- or warm-water PDS.
@@ -113,8 +187,8 @@ action:
       message: Le compteur OCEA signale une fuite estimée.
 ```
 
-The integration polls OCEA every five hours. Leak detection therefore follows
-that refresh interval and is not real-time.
+The integration polls OCEA for consumption every five hours. Leak detection
+therefore follows that refresh interval and is not real-time.
 
 If OCEA returns an invalid or incomplete dated reading, the coordinator skips
 it and logs a warning; its meter total can therefore be incomplete. The history
@@ -122,12 +196,20 @@ synchronizer does not advance over a response containing invalid readings and
 retries that period later.
 
 The integration discovers the available PDS and meter serial numbers during
-setup, then refreshes each meter's consumption for the current calendar month.
+setup, then refreshes the inventory and each meter's consumption for the
+current calendar month every five hours. New meters are added automatically;
+removed PDS readings disappear and their entities become unavailable. A failed
+or incomplete inventory refresh keeps the last valid inventory.
 If one meter is temporarily unavailable, its leak entities remain present but
 unavailable until a later refresh succeeds; other meters continue to update.
-The discovery list is cached while the integration is loaded. Reload
-the integration after a meter is replaced, added, or removed in the OCEA portal
-so Home Assistant can synchronize the meter entities.
+When OCEA provides a PDS location, Home Assistant is offered that location as
+the physical device's initial area. If it is absent, the suggested area is
+`autre`; if one physical device is associated with PDS records in multiple
+distinct areas, the suggested area falls back to `autre`. An absent location
+does not override a single known location. If a physical device already has an
+area in Home Assistant, its current area name is used as the suggestion instead
+of a potentially conflicting OCEA location. Home Assistant preserves areas and
+names users have customized.
 
 ### Developer structure
 
@@ -244,8 +326,9 @@ missing or invalid, only valid dates are considered; if none is valid or no
 meter is found, the occupation start is used. Both cases produce a warning.
 The actual earliest installation may be unknown, and the API's historical
 availability before the selected installation date is not established.
-Only one device per PDS is selected, and meter discovery is cached until the
-integration is reloaded. PDS history starts at the later of the occupation start
+Only one device per PDS is selected. The history manager refreshes its meter
+discovery daily, separately from the five-hour current inventory. PDS history
+starts at the later of the occupation start
 and that PDS's selected meter installation date. A unique current occupation is
 required; missing or ambiguous start dates prevent backfill.
 
@@ -307,8 +390,9 @@ Recorder history is not deleted or migrated into the new statistics.
 
 Check that you can sign in to the OCEA resident portal and that Home Assistant
 can access the internet. If your credentials have changed, use the integration's
-**Reconfigure** action to update them. If a meter is missing after replacement,
-reload the integration to rediscover the available meters. The System Health
+**Reconfigure** action to update them. After a meter replacement, wait up to
+five hours for the current inventory to refresh and the new entities to appear.
+Historical statistics refresh their meter discovery daily. The System Health
 page can help identify connection or meter-reading failures.
 
 If history synchronization encounters an unexpected error, it logs the error

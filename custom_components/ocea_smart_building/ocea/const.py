@@ -3,6 +3,7 @@
 from zoneinfo import ZoneInfo
 
 OCEA_TIME_ZONE = ZoneInfo("Europe/Paris")
+DEFAULT_DEVICE_AREA = "autre"
 MAX_CONCURRENT_API_REQUESTS = 3
 
 # Azure AD B2C

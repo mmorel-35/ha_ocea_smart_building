@@ -12,6 +12,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigSubentryFlow,
+    OptionsFlow,
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
@@ -29,6 +30,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.translation import async_get_translations
 
 from .const import (
+    CONF_ALERTS_BETA,
     CONF_LOCAL_ID,
     DOMAIN,
     LEGACY_TRANSITION_KEY,
@@ -191,6 +193,12 @@ class OCEASmartBuildingConfigFlow(ConfigFlow, domain=DOMAIN):
     _pending_name: str
     _pending_resident_id: str
     _dwelling_choices: dict[str, _DwellingChoice]
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the optional feature preferences."""
+        return OCEAOptionsFlow()
 
     def _resident_matches_entry(
         self, entry: ConfigEntry, resident_id: str, resident: OCEAResident, email: str
@@ -541,6 +549,30 @@ class OCEASmartBuildingConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+        )
+
+
+class OCEAOptionsFlow(OptionsFlow):
+    """Configure optional OCEA features."""
+
+    async def async_step_init(
+        self, user_input: dict[str, bool] | None = None
+    ) -> FlowResult:
+        """Enable or disable the experimental alert integration."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self.config_entry.options, **user_input}
+            )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_ALERTS_BETA,
+                        default=self.config_entry.options.get(CONF_ALERTS_BETA, False),
+                    ): bool
+                }
+            ),
         )
 
 

@@ -31,7 +31,7 @@ def _sensor(
     coordinator = OCEADataUpdateCoordinator(hass, Mock(), entry, dwelling_model("local-123"))
     meter = OCEAMeter.from_api(
         {"id": "pds-cold-1", "fluide": "EauFroide"},
-        {"pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"},
+        {"id": "device-cold-1", "pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"},
     )
     coordinator.data = OCEAData(
         totals={},

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
@@ -16,7 +16,11 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.typing import UNDEFINED
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.ocea_smart_building.const import CONF_LOCAL_ID, DOMAIN
+from custom_components.ocea_smart_building.const import (
+    CONF_ALERTS_BETA,
+    CONF_LOCAL_ID,
+    DOMAIN,
+)
 from custom_components.ocea_smart_building.coordinator import (
     OCEAData,
     OCEADataUpdateCoordinator,
@@ -26,6 +30,7 @@ from custom_components.ocea_smart_building.coordinator import (
     _build_meter_data,
     _current_month_payload,
 )
+from custom_components.ocea_smart_building.devices import meter_device_info
 from custom_components.ocea_smart_building.ocea import (
     OCEAAddress,
     OCEAApiClient,
@@ -34,6 +39,7 @@ from custom_components.ocea_smart_building.ocea import (
     OCEADwelling,
     OCEAMeter,
 )
+from custom_components.ocea_smart_building.ocea.client import OCEAValidatedItems
 from custom_components.ocea_smart_building.ocea.models import (
     OCEAConsumptionSeries,
     OCEADashboardData,
@@ -70,7 +76,7 @@ def test_meter_data_builder_aggregates_one_meter_response() -> None:
     """Test meter response parsing is isolated from coordinator I/O."""
     meter = OCEAMeter.from_api(
         {"id": "pds-cold-1", "fluide": "EauFroide"},
-        {"pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"},
+        {"id": "device-cold-1", "pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"},
     )
 
     assert _build_meter_data(
@@ -238,8 +244,8 @@ async def test_coordinator_keeps_consumption_separate_per_pds(
         OCEAPdsData.from_api({"id": "pds-cold-2", "fluide": "EauFroide", "emplacement": "Salle de bain"}),
     ]
     client.get_appareils.return_value = [
-        OCEADeviceData.from_api({"pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"}),
-        OCEADeviceData.from_api({"pdsId": "pds-cold-2", "numeroSerie": "SERIAL-2"}),
+        OCEADeviceData.from_api({"id": "device-1", "pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"}),
+        OCEADeviceData.from_api({"id": "device-2", "pdsId": "pds-cold-2", "numeroSerie": "SERIAL-2"}),
     ]
     client.get_pds_consumption.side_effect = [
         OCEAConsumptionSeries.from_api({"unite": "m3", "consommations": [{"date": "2026-09-15", "valeur": 0.321}]}),
@@ -252,11 +258,17 @@ async def test_coordinator_keeps_consumption_separate_per_pds(
 
     assert data.totals["eau_froide"] == Decimal("1.14")
     assert data.meters["pds-cold-1"].meter.pds.location == "Cuisine"
+    assert data.meters["pds-cold-1"].meter.device_suggested_area == "Cuisine"
     assert data.meters["pds-cold-1"].meter.serial_number == "SERIAL-1"
     assert data.meters["pds-cold-1"].value == Decimal("0.321")
     assert data.meters["pds-cold-2"].meter.pds.location == "Salle de bain"
+    assert data.meters["pds-cold-2"].meter.device_suggested_area == "Salle de bain"
     assert data.meters["pds-cold-2"].meter.serial_number == "SERIAL-2"
     assert data.meters["pds-cold-2"].value == Decimal("0.654")
+    first_device_info = meter_device_info(data.meters["pds-cold-1"].meter)
+    second_device_info = meter_device_info(data.meters["pds-cold-2"].meter)
+    assert first_device_info is not None and second_device_info is not None
+    assert first_device_info["identifiers"] != second_device_info["identifiers"]
 
 
 async def test_coordinator_ignores_metadata_for_unsupported_points(
@@ -271,7 +283,11 @@ async def test_coordinator_ignores_metadata_for_unsupported_points(
         OCEAPdsData.from_api({"id": "other", "fluide": "Inconnu", "fce": "unused"}),
     ]
     client.get_appareils.return_value = [
-        OCEADeviceData.from_api({"pdsId": "other", "numeroSerie": 42}),
+        OCEADeviceData.from_api({
+            "id": "device-other",
+            "pdsId": "other",
+            "numeroSerie": "SERIAL-OTHER",
+        }),
     ]
     client.get_pds_consumption.return_value = OCEAConsumptionSeries.from_api({})
     coordinator = _coordinator(hass, client)
@@ -293,8 +309,13 @@ async def test_discovery_isolates_invalid_pds_and_device_metadata(
         OCEAPdsData.from_api({"id": "pds-c", "fluide": "EauFroide"}),
     ]
     client.get_appareils.return_value = [
-        OCEADeviceData.from_api({"pdsId": "pds-b", "numeroSerie": 42}),
-        OCEADeviceData.from_api({"pdsId": "pds-c", "numeroSerie": "REDACTED"}),
+        OCEADeviceData.from_api({
+            "id": "device-b",
+            "pdsId": "pds-b",
+            "numeroSerie": "SERIAL-B",
+            "datePose": 42,
+        }),
+        OCEADeviceData.from_api({"id": "device-c", "pdsId": "pds-c", "numeroSerie": "REDACTED"}),
     ]
     meters = await _coordinator(hass, client)._discover_meters()
     assert set(meters) == {"pds-b", "pds-c"}
@@ -530,10 +551,10 @@ async def test_coordinator_isolates_malformed_meter_response(
     assert data.meters["pds-cold-2"].value is None
 
 
-async def test_coordinator_discovers_meters_only_once(
+async def test_coordinator_refreshes_inventory_after_initial_setup(
     hass: HomeAssistant,
 ) -> None:
-    """Test PDS metadata is cached while values continue to refresh."""
+    """Refresh inventory each cycle without repeating discovery in the initial update."""
     client = AsyncMock(spec=OCEAApiClient)
     client.get_dwelling_details.side_effect = dwelling_details
     client.get_consumptions.return_value = []
@@ -541,20 +562,157 @@ async def test_coordinator_discovers_meters_only_once(
         OCEAPdsData.from_api({"id": "pds-cold-1", "fluide": "EauFroide"}),
     ]
     client.get_appareils.return_value = [
-        OCEADeviceData.from_api({"pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"}),
+        OCEADeviceData.from_api({"id": "device-1", "pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"}),
     ]
     client.get_pds_consumption.return_value = OCEAConsumptionSeries.from_api({
         "consommations": [{"date": "2026-09-15", "valeur": 0.321}],
     })
     coordinator = _coordinator(hass, client)
+    assert coordinator.update_interval == timedelta(hours=5)
+
+    await coordinator._async_setup()
+    assert coordinator._meters["pds-cold-1"].device_suggested_area == "autre"
+    client.get_pds.assert_awaited_once_with("local-123")
+    client.get_appareils.assert_awaited_once_with({"pdsIds": ["pds-cold-1"]})
+    await coordinator._async_update_data()
+    client.get_pds.assert_awaited_once_with("local-123")
+    client.get_appareils.assert_awaited_once_with({"pdsIds": ["pds-cold-1"]})
+    await coordinator._async_update_data()
+
+    assert client.get_pds.await_count == 2
+    assert client.get_appareils.await_count == 2
+    assert client.get_pds_consumption.call_count == 2
+
+
+async def test_inventory_refresh_adds_and_removes_meters(hass: HomeAssistant) -> None:
+    """A complete rediscovery replaces the cached PDS list."""
+    client = AsyncMock(spec=OCEAApiClient)
+    client.get_dwelling_details.side_effect = dwelling_details
+    client.get_consumptions.return_value = []
+    pds_one = OCEAPdsData.from_api({"id": "pds-1", "fluide": "EauFroide"})
+    pds_two = OCEAPdsData.from_api({"id": "pds-2", "fluide": "EauFroide"})
+    client.get_pds.side_effect = [[pds_one], [pds_one, pds_two], [pds_two]]
+    device_one = OCEADeviceData.from_api({
+        "id": "device-1", "pdsId": "pds-1", "numeroSerie": "SERIAL-1",
+    })
+    device_two = OCEADeviceData.from_api({
+        "id": "device-2", "pdsId": "pds-2", "numeroSerie": "SERIAL-2",
+    })
+    client.get_appareils.side_effect = [[device_one], [device_one, device_two], [device_two]]
+    client.get_pds_consumption.return_value = OCEAConsumptionSeries.from_api({})
+    coordinator = _coordinator(hass, client)
 
     await coordinator._async_setup()
     await coordinator._async_update_data()
-    await coordinator._async_update_data()
+    assert set(coordinator._meters) == {"pds-1"}
 
-    client.get_pds.assert_called_once_with("local-123")
-    client.get_appareils.assert_called_once_with({"pdsIds": ["pds-cold-1"]})
-    assert client.get_pds_consumption.call_count == 2
+    data = await coordinator._async_update_data()
+    assert set(coordinator._meters) == {"pds-1", "pds-2"}
+    assert set(data.meters) == {"pds-1", "pds-2"}
+
+    data = await coordinator._async_update_data()
+    assert set(coordinator._meters) == {"pds-2"}
+    assert set(data.meters) == {"pds-2"}
+
+
+async def test_incomplete_inventory_refresh_keeps_last_valid_snapshot(
+    hass: HomeAssistant,
+) -> None:
+    """A failed discovery does not discard the previous meters or their updates."""
+    client = AsyncMock(spec=OCEAApiClient)
+    client.get_dwelling_details.side_effect = dwelling_details
+    client.get_consumptions.return_value = []
+    client.get_pds.return_value = [
+        OCEAPdsData.from_api({"id": "pds-1", "fluide": "EauFroide"}),
+    ]
+    client.get_appareils.return_value = []
+    client.get_pds_consumption.return_value = OCEAConsumptionSeries.from_api({})
+    coordinator = _coordinator(hass, client)
+
+    await coordinator._async_setup()
+    await coordinator._async_update_data()
+    client.get_pds.side_effect = OCEAApiError("temporary failure", status=503)
+
+    data = await coordinator._async_update_data()
+
+    assert set(coordinator._meters) == {"pds-1"}
+    assert set(data.meters) == {"pds-1"}
+    assert data.meters["pds-1"].fetch_succeeded
+
+    client.get_pds.side_effect = None
+    client.get_pds.return_value = OCEAValidatedItems(
+        [OCEAPdsData.from_api({"id": "pds-2", "fluide": "EauFroide"})],
+        complete=False,
+    )
+    data = await coordinator._async_update_data()
+
+    assert set(coordinator._meters) == {"pds-1"}
+    assert set(data.meters) == {"pds-1"}
+
+
+@pytest.mark.parametrize(
+    ("locations", "expected_area"),
+    [
+        (("Cuisine",), "Cuisine"),
+        ((None,), "autre"),
+        (("",), "autre"),
+        (("  ",), "autre"),
+        (("Cuisine", "Cuisine"), "Cuisine"),
+        (("Cuisine", "Salle de bain"), "autre"),
+        (("Cuisine", None), "Cuisine"),
+    ],
+)
+@pytest.mark.parametrize("alerts_enabled", [False, True])
+async def test_device_area_uses_all_associated_pds(
+    hass: HomeAssistant,
+    locations: tuple[str | None, ...],
+    expected_area: str,
+    alerts_enabled: bool,
+) -> None:
+    """Resolve one nonempty suggested area consistently for both device paths."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_LOCAL_ID: "local-123"},
+        options={CONF_ALERTS_BETA: alerts_enabled},
+    )
+    entry.add_to_hass(hass)
+    client = AsyncMock(spec=OCEAApiClient)
+    client.get_pds.return_value = [
+        OCEAPdsData.from_api({
+            "id": f"pds-{index}",
+            "fluide": "EauFroide",
+            "emplacement": location,
+        })
+        for index, location in enumerate(locations, start=1)
+    ]
+    client.get_appareils.return_value = [
+        OCEADeviceData.from_api({
+            "id": "shared-device",
+            "pdsId": f"pds-{index}",
+            "numeroSerie": "serial-1",
+        })
+        for index in range(1, len(locations) + 1)
+    ]
+    coordinator = OCEADataUpdateCoordinator(
+        hass, client, entry, dwelling_model("local-123")
+    )
+
+    meters = await coordinator._discover_meters()
+
+    assert len(meters) == len(locations)
+    for meter in meters.values():
+        device_info = meter_device_info(meter)
+        assert device_info is not None
+        assert device_info["suggested_area"] == expected_area
+        assert device_info["identifiers"] == {
+            ("ocea_smart_building", "shared-device")
+        }
+    if alerts_enabled:
+        assert len(coordinator.alert_devices) == 1
+        assert coordinator.alert_devices[0].suggested_area == expected_area
+        assert coordinator.alert_inventory_complete
+    else:
+        assert not coordinator.alert_devices
 
 
 @pytest.mark.parametrize("error", [OCEAApiError("meter unavailable"), TimeoutError()])
@@ -599,7 +757,7 @@ async def test_coordinator_does_not_log_meter_details(
         OCEAPdsData.from_api({"id": "pds-secret", "fluide": "EauFroide"}),
     ]
     client.get_appareils.return_value = [
-        OCEADeviceData.from_api({"pdsId": "pds-secret", "numeroSerie": "serial-secret"}),
+        OCEADeviceData.from_api({"id": "device-secret", "pdsId": "pds-secret", "numeroSerie": "serial-secret"}),
     ]
     client.get_pds_consumption.return_value = OCEAConsumptionSeries.from_api({"consommations": []})
     coordinator = _coordinator(hass, client)
@@ -612,9 +770,11 @@ async def test_coordinator_does_not_log_meter_details(
     assert "serial-secret" not in caplog.text
 
 
-def test_meter_sensor_uses_pds_id_and_serial_for_identity() -> None:
-    """Test individual meters get stable identities and readable names."""
-    coordinator = Mock()
+def test_meter_sensor_keeps_pds_unique_id_and_uses_device_identity(
+    hass: HomeAssistant,
+) -> None:
+    """Keep the PDS-scoped unique ID while attaching a known physical device."""
+    coordinator = Mock(hass=hass)
     description = next(
         description
         for description in SENSOR_TYPES
@@ -630,23 +790,25 @@ def test_meter_sensor_uses_pds_id_and_serial_for_identity() -> None:
                 "fluide": "EauFroide",
                 "emplacement": "Cuisine",
             },
-            {"pdsId": "pds-cold-1", "numeroSerie": "SERIAL-1"},
+            {
+                "id": "device-cold-1",
+                "pdsId": "pds-cold-1",
+                "numeroSerie": "SERIAL-1",
+            },
         ),
     )
 
-    assert sensor.unique_id == (
-        "ocea_smart_building_local-123_pds-cold-1_fuite"
-    )
+    assert sensor.unique_id == "ocea_smart_building_local-123_pds-cold-1_fuite"
     assert sensor.has_entity_name is True
     assert sensor.entity_description.translation_key == "fuite"
     assert sensor.entity_description.name is UNDEFINED
     assert not hasattr(sensor, "_attr_name")
     assert sensor.device_info["identifiers"] == {
-        ("ocea_smart_building", "local-123_pds-cold-1")
+        ("ocea_smart_building", "device-cold-1")
     }
     assert sensor.device_info["translation_key"] == "meter"
     assert sensor.device_info["translation_placeholders"] == {
-        "meter_identity": "SERIAL-1 (PDS pds-cold-1)"
+        "serial_number": "SERIAL-1"
     }
     assert sensor.device_info["suggested_area"] == "Cuisine"
 

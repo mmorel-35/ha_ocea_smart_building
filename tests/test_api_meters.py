@@ -195,7 +195,12 @@ async def test_consumption_endpoint_tolerates_unknown_and_invalid_readings(
         (
             "appareils",
             "/api/v1/local/appareils",
-            [{"pdsId": "pds-1", "fc": True}],
+            [{
+                "id": "device-1",
+                "pdsId": "pds-1",
+                "numeroSerie": "SERIAL-1",
+                "fc": True,
+            }],
         ),
     ],
 )
@@ -326,12 +331,15 @@ async def test_one_client_targets_explicit_encoded_identifiers(aiohttp_server, m
         ("pds", [{"id": "  "}]),
         ("pds", [{"id": 123}]),
         ("pds", [{"fluide": False}]),
-        ("devices", [{"pdsId": []}]),
-        ("devices", [{"pdsId": True}]),
+        ("devices", [{"id": "device-1", "pdsId": []}]),
+        ("devices", [{"id": "device-1", "pdsId": True}]),
         ("devices", [{}]),
-        ("devices", [{"pdsId": None}]),
-        ("devices", [{"pdsId": ""}]),
-        ("devices", [{"pdsId": 123}]),
+        ("devices", [{"id": "device-1", "pdsId": None}]),
+        ("devices", [{"id": "device-1", "pdsId": ""}]),
+        ("devices", [{"id": "device-1", "pdsId": 123}]),
+        ("devices", [{"id": None, "pdsId": "pds-1"}]),
+        ("devices", [{"id": "", "pdsId": "pds-1"}]),
+        ("devices", [{"id": 123, "pdsId": "pds-1"}]),
         ("consumption", {"unite": []}),
         ("consumption", {"consommations": {}}),
     ],
@@ -472,7 +480,17 @@ async def test_debug_reports_safe_formats_without_logging_values(caplog):
     [
         ("dashboard", [{"fluide": "EauFroide", "valeur": "2,5", "extra": "private"}]),
         ("pds", [{"id": "pds-1", "fluide": None, "fce": "unused"}]),
-        ("devices", [{"pdsId": "pds-1", "numeroSerie": {"unused": "value"}}]),
+        (
+            "devices",
+            [{
+                "id": "device-1",
+                "pdsId": "pds-1",
+                "numeroSerie": "SERIAL-1",
+                "datePose": None,
+                "fc": None,
+                "extra": "private",
+            }],
+        ),
         ("consumption", {"unite": None, "consommations": [{"extra": "private"}]}),
     ],
 )
@@ -631,14 +649,14 @@ async def test_invalid_leak_estimate_is_isolated_for_all_types(
         ("pds", "pds/list-response.json", {"id": None}),
         ("appareils", "devices/pds-lookup-response.json", {"id": None, "pdsId": None}),
         ("appareils", "devices/pds-lookup-response.json", {"pdsId": 123}),
+        ("appareils", "devices/pds-lookup-response.json", {"id": None, "pdsId": "pds"}),
+        ("appareils", "devices/pds-lookup-response.json", {"pdsId": "pds"}),
     ],
 )
 async def test_invalid_list_item_does_not_hide_observed_item(
     aiohttp_server, monkeypatch, caplog, method, fixture, invalid
 ):
     observed = json.loads((FIXTURES / fixture).read_text())
-    if method == "appareils":
-        observed.append({"id": None, "pdsId": "pds"})
 
     async def handler(request):
         return web.json_response([invalid, None, *observed])
@@ -659,6 +677,7 @@ async def test_invalid_list_item_does_not_hide_observed_item(
             else await client.get_appareils({"pdsIds": []})
         )
     assert [item.raw for item in result] == observed
+    assert not result.complete
     assert "Ignoring an invalid OCEA" in caplog.text
 
 

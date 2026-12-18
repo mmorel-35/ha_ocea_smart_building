@@ -24,6 +24,7 @@ from custom_components.ocea_smart_building.config_flow import (
     _known_dwellings,
 )
 from custom_components.ocea_smart_building.const import (
+    CONF_ALERTS_BETA,
     CONF_LOCAL_ID,
     DOMAIN,
     LEGACY_TRANSITION_KEY,
@@ -94,6 +95,24 @@ def config_entry(hass: HomeAssistant) -> MockConfigEntry:
     )
     entry.add_to_hass(hass)
     return entry
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_alert_options_default_and_preserve_other_options(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """The beta is opt-in and does not erase unrelated options or credentials."""
+    hass.config_entries.async_update_entry(config_entry, options={"other": "keep"})
+    before = dict(config_entry.data)
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["data_schema"]({}) == {CONF_ALERTS_BETA: False}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ALERTS_BETA: True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert config_entry.options == {"other": "keep", CONF_ALERTS_BETA: True}
+    assert dict(config_entry.data) == before
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

@@ -63,6 +63,16 @@
       "reauth_successful": "La ré-authentification a réussi"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Fonctionnalités expérimentales",
+        "data": {
+          "alerts_beta": "Activer les alertes OCEA (bêta)"
+        }
+      }
+    }
+  },
   "issues": {
     "legacy_entry": {
       "title": "Ancienne configuration OCEA incompatible",
@@ -123,15 +133,36 @@
     "binary_sensor": {
       "fuite": {
         "name": "Fuite détectée"
+      },
+      "dwelling_alert": {
+        "name": "Alertes du logement"
+      },
+      "device_leak_alert": {
+        "name": "Alerte fuite"
+      },
+      "device_unclipping_alert": {
+        "name": "Alerte de déclipsage"
+      },
+      "device_threshold_exceeded_alert": {
+        "name": "Alerte de dépassement"
+      },
+      "device_residual_alert": {
+        "name": "Alerte résiduelle"
+      },
+      "device_other_alert": {
+        "name": "Autre alerte"
+      },
+      "device_unknown_alert": {
+        "name": "Alerte de catégorie inconnue"
+      },
+      "threshold_alert": {
+        "name": "Alerte de dépassement"
       }
     }
   },
   "device": {
-    "local": {
-      "name": "OCEA - Logement {local_id}"
-    },
     "meter": {
-      "name": "OCEA - Compteur {meter_identity}"
+      "name": "Compteur {serial_number}"
     }
   },
   "system_health": {

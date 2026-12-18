@@ -32,6 +32,8 @@ The portal's client-side mapping reads each item's `valeurMin`, `valeurAvg`,
 decimal in this local mapping;
 that is not a property of the raw response. The day view graphs the mapped
 average; other views graph minimum, average and maximum.
+OpenAPI models these three measurements as JSON numbers based on their meaning
+and usage, but their raw types and nullability have not been observed.
 These are measurements, not accumulated consumption. Do not sum them as
 meter readings or infer the server's aggregation rules from the UI.
 

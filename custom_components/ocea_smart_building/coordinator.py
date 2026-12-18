@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_ALERTS_BETA,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     PDS_FLUID_METADATA,
@@ -29,18 +30,22 @@ from .ocea import (
     OCEAMeter,
     is_temporary_api_error,
 )
-from .ocea.const import OCEA_TIME_ZONE
+from .ocea.alerts import OCEAAlertDevice
+from .ocea.const import DEFAULT_DEVICE_AREA, OCEA_TIME_ZONE
 from .ocea.models import (
     OCEAConsumptionDataItem,
     OCEAConsumptionRequest,
     OCEAConsumptionSeries,
     OCEADashboardData,
+    OCEADeviceData,
     OCEADevicesRequest,
     OCEAUnclassifiedConsumptionData,
     OCEAWaterConsumptionData,
+    resolve_device_suggested_area,
 )
 
 if TYPE_CHECKING:
+    from .alert_coordinator import OCEADwellingAlertCoordinator
     from .history import OCEAHistoryManager
 
 
@@ -208,7 +213,11 @@ class OCEADataUpdateCoordinator(DataUpdateCoordinator[OCEAData]):
         self.client = client
         self.dwelling = dwelling
         self._meters: dict[str, OCEAMeter] = {}
-        self._meters_discovered = False
+        self.alert_devices: tuple[OCEAAlertDevice, ...] = ()
+        self.alert_inventory_complete = False
+        self._has_inventory_snapshot = False
+        self._skip_next_inventory_refresh = False
+        self._discovery_complete = False
         self._unavailable_meters: set[str] = set()
 
     @property
@@ -220,7 +229,8 @@ class OCEADataUpdateCoordinator(DataUpdateCoordinator[OCEAData]):
         """Discover supported dwelling meters once, before the first refresh."""
         try:
             self._meters = await self._discover_meters()
-            self._meters_discovered = True
+            self._has_inventory_snapshot = True
+            self._skip_next_inventory_refresh = True
         except Exception as err:
             raise _as_update_error(err) from err
 
@@ -228,9 +238,10 @@ class OCEADataUpdateCoordinator(DataUpdateCoordinator[OCEAData]):
         """Fetch data from the OCEA API."""
         _LOGGER.debug("OCEA coordinator: starting data fetch")
         try:
-            if not self._meters_discovered:
-                self._meters = await self._discover_meters()
-                self._meters_discovered = True
+            if self._skip_next_inventory_refresh:
+                self._skip_next_inventory_refresh = False
+            else:
+                await self._async_refresh_inventory()
             raw_data = await self.client.get_consumptions(self.local_id)
             payload = _current_month_payload(dt_util.now())
             meters = await self._fetch_readings(payload)
@@ -245,29 +256,187 @@ class OCEADataUpdateCoordinator(DataUpdateCoordinator[OCEAData]):
         )
         return data
 
+    async def _async_refresh_inventory(self) -> None:
+        """Refresh inventory without replacing the last complete snapshot on failure."""
+        previous_meters = self._meters
+        previous_alert_devices = self.alert_devices
+        previous_alert_complete = self.alert_inventory_complete
+        try:
+            meters = await self._discover_meters()
+        except OCEAAuthError:
+            raise
+        except OCEADataError:
+            _LOGGER.warning("Unable to refresh the OCEA device inventory")
+            self.alert_devices = previous_alert_devices
+            self.alert_inventory_complete = previous_alert_complete
+            return
+        except OCEAApiError as err:
+            if err.status == 401:
+                raise OCEAAuthError("OCEA account authentication failed") from err
+            _LOGGER.warning("Unable to refresh the OCEA device inventory")
+            self.alert_devices = previous_alert_devices
+            self.alert_inventory_complete = previous_alert_complete
+            return
+        except (ClientError, TimeoutError):
+            _LOGGER.warning("Unable to refresh the OCEA device inventory")
+            self.alert_devices = previous_alert_devices
+            self.alert_inventory_complete = previous_alert_complete
+            return
+
+        if self._discovery_complete or not self._has_inventory_snapshot:
+            self._meters = meters
+            self._has_inventory_snapshot = True
+        else:
+            self._meters = previous_meters
+            self.alert_devices = previous_alert_devices
+            self.alert_inventory_complete = previous_alert_complete
+            _LOGGER.warning("OCEA device inventory is incomplete; keeping the last valid inventory")
+            return
+
+        if (
+            self.config_entry.options.get(CONF_ALERTS_BETA, False)
+            and not self.alert_inventory_complete
+            and previous_alert_devices
+        ):
+            self.alert_devices = previous_alert_devices
+            self.alert_inventory_complete = previous_alert_complete
+
     async def _discover_meters(self) -> dict[str, OCEAMeter]:
         """Discover the configured dwelling's supported meters."""
+        all_pds = await self.client.get_pds(self.local_id)
+        pds_response_complete = getattr(all_pds, "complete", True)
+        pds_by_id = {item.id: item for item in all_pds}
         pds_data = [
-            item
-            for item in await self.client.get_pds(self.local_id)
-            if item.fluid is not None and item.fluid in PDS_FLUID_METADATA
+            item for item in all_pds if item.fluid is not None and item.fluid in PDS_FLUID_METADATA
         ]
+        alert_enabled = self.config_entry.options.get(CONF_ALERTS_BETA, False)
         payload: OCEADevicesRequest = {"pdsIds": [item.id for item in pds_data]}
-        appareils = await self.client.get_appareils(payload)
-        appareils_by_pds = {item.pds_id: item for item in appareils}
+        appareils = await self.client.get_appareils(payload) if pds_data else []
+        identity_devices = appareils
+        primary_complete = getattr(appareils, "complete", True)
+        discovery_complete = pds_response_complete and primary_complete
+        if alert_enabled:
+            additional_pds = [item.id for item in all_pds if item not in pds_data]
+            additional_devices = []
+            complete = pds_response_complete and primary_complete
+            if additional_pds:
+                try:
+                    additional_devices = await self.client.get_appareils(
+                        {"pdsIds": additional_pds}
+                    )
+                    complete = (
+                        complete and getattr(additional_devices, "complete", True)
+                    )
+                except OCEAAuthError:
+                    raise
+                except OCEADataError:
+                    _LOGGER.warning("Unable to load additional devices for OCEA alerts")
+                    complete = False
+                except OCEAApiError as err:
+                    if err.status == 401:
+                        raise OCEAAuthError("OCEA account authentication failed") from err
+                    _LOGGER.warning("Unable to load additional devices for OCEA alerts")
+                    complete = False
+                except (ClientError, TimeoutError):
+                    _LOGGER.warning("Unable to load additional devices for OCEA alerts")
+                    complete = False
+            fluids = {item.id: item.fluid for item in all_pds}
+            alert_devices = [*appareils, *additional_devices]
+            identity_devices = alert_devices
+        device_locations: dict[str, list[str | None]] = {}
+        for device in identity_devices:
+            pds = pds_by_id.get(device.pds_id)
+            device_locations.setdefault(device.device_id, []).append(
+                pds.location if pds is not None else None
+            )
+        suggested_areas = {
+            device_id: resolve_device_suggested_area(locations)
+            for device_id, locations in device_locations.items()
+        }
+        if alert_enabled:
+            alert_device_records = tuple(
+                OCEAAlertDevice.from_device(
+                    self.local_id,
+                    device,
+                    fluids.get(device.pds_id),
+                    suggested_areas.get(device.device_id, DEFAULT_DEVICE_AREA),
+                )
+                for device in alert_devices
+            )
+            alert_devices_by_id: dict[str, OCEAAlertDevice] = {}
+            conflicting_alert_device_ids: set[str] = set()
+            for device in alert_device_records:
+                known_device = alert_devices_by_id.setdefault(device.device_id, device)
+                if not known_device.has_same_physical_metadata(device):
+                    conflicting_alert_device_ids.add(device.device_id)
+            self.alert_devices = tuple(
+                device
+                for device_id, device in alert_devices_by_id.items()
+                if device_id not in conflicting_alert_device_ids
+            )
+            self.alert_inventory_complete = (
+                complete
+                and not conflicting_alert_device_ids
+                and len({
+                    (device.pds_id, device.device_id)
+                    for device in alert_device_records
+                }) == len(alert_device_records)
+                and all(item.installation_date_valid for item in alert_device_records)
+                and all(item.pds_id in fluids for item in alert_device_records)
+            )
+        appareils_by_pds: dict[str, list[OCEADeviceData]] = {}
+        device_id_counts: dict[tuple[str, str], int] = {}
+        device_identity: dict[str, tuple[str, str, bool]] = {}
+        conflicting_device_ids: set[str] = set()
+        for device in appareils:
+            appareils_by_pds.setdefault(device.pds_id, []).append(device)
+        for device in identity_devices:
+            link = (device.pds_id, device.device_id)
+            device_id_counts[link] = (
+                device_id_counts.get(link, 0) + 1
+            )
+            metadata = (
+                device.serial_number,
+                device.installation_date,
+                device.installation_date_valid,
+            )
+            known_metadata = device_identity.setdefault(device.device_id, metadata)
+            if known_metadata != metadata:
+                conflicting_device_ids.add(device.device_id)
+                discovery_complete = False
         meters = {}
         for item in pds_data:
             try:
                 meter = item.as_meter(None)
             except OCEADataError:
                 _LOGGER.warning("Ignoring an invalid OCEA measurement point")
+                discovery_complete = False
                 continue
-            if device := appareils_by_pds.get(item.id):
-                try:
-                    meter = item.as_meter(device)
-                except OCEADataError:
-                    _LOGGER.warning("Ignoring invalid OCEA device metadata")
+            devices_for_pds = appareils_by_pds.get(item.id, [])
+            if len(devices_for_pds) == 1:
+                device = devices_for_pds[0]
+                if (
+                    device.device_id not in conflicting_device_ids
+                    and device_id_counts[(device.pds_id, device.device_id)] == 1
+                ):
+                    try:
+                        meter = item.as_meter(device)
+                    except OCEADataError:
+                        _LOGGER.warning("Ignoring invalid OCEA device metadata")
+                        discovery_complete = False
+                else:
+                    discovery_complete = False
+            elif len(devices_for_pds) > 1:
+                discovery_complete = False
+            if meter.device_id is not None:
+                meter = replace(
+                    meter,
+                    device_suggested_area=suggested_areas.get(
+                        meter.device_id, DEFAULT_DEVICE_AREA
+                    ),
+                )
             meters[item.id] = meter
+        self._discovery_complete = discovery_complete
         return meters
 
     async def _fetch_readings(self, payload: OCEAConsumptionRequest) -> dict[str, OCEAMeterReading]:
@@ -326,6 +495,7 @@ class OCEADwellingRuntime:
     dwelling: OCEADwelling
     coordinator: OCEADataUpdateCoordinator
     history: OCEAHistoryManager
+    alerts: OCEADwellingAlertCoordinator | None = None
 
     @property
     def local_id(self) -> str:

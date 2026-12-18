@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Literal, NotRequired, Required, TypedDict, TypeGuard, cast
 
-from .const import OCEA_TIME_ZONE
+from .const import DEFAULT_DEVICE_AREA, OCEA_TIME_ZONE
 from .exceptions import OCEAApiError, OCEADataError, OCEAResidentIdentityError
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def resolve_device_suggested_area(locations: Iterable[str | None]) -> str:
+    """Use one distinct known PDS location, otherwise the shared fallback."""
+    areas = {
+        location.strip()
+        for location in locations
+        if location is not None and location.strip()
+    }
+    return next(iter(areas)) if len(areas) == 1 else DEFAULT_DEVICE_AREA
 
 
 class OCEADevicesRequest(TypedDict):
@@ -43,12 +53,145 @@ class OCEAPdsResponse(TypedDict, total=False):
 
     id: Required[str]
     fluide: str | None
+    emplacement: NotRequired[str | None]
 
 
 class OCEADeviceResponse(TypedDict, total=False):
-    """Device field used to match a measurement point."""
+    """Fields used to identify a device and its measurement point."""
 
     pdsId: Required[str]
+    id: Required[str]
+    numeroSerie: Required[str]
+    datePose: NotRequired[str | None]
+    fc: NotRequired[int | float | None]
+
+
+@dataclass(frozen=True, slots=True)
+class OCEADwellingAlert:
+    """Fields returned by the dwelling-level alert endpoint."""
+
+    category: str | None
+    serial_number: str | None
+    fluid: str | None = None
+    start_date: date | datetime | None = None
+    end_date: date | datetime | None = None
+    level: str | None = None
+    location: str | None = None
+    total_loss: Decimal | None = None
+    average_flow: Decimal | None = None
+    start_date_raw: str | None = field(default=None, repr=False, compare=False)
+    end_date_raw: str | None = field(default=None, repr=False, compare=False)
+    total_loss_raw: str | int | float | None = field(
+        default=None, repr=False, compare=False
+    )
+    average_flow_raw: str | int | float | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        """Normalize parsed metadata while retaining the original supplied values."""
+        start_raw = self.start_date_raw
+        if isinstance(self.start_date, str):
+            start_raw = self.start_date
+            parsed_start = parse_reading_date(start_raw)
+        else:
+            parsed_start = self.start_date
+        object.__setattr__(self, "start_date_raw", start_raw)
+        object.__setattr__(self, "start_date", parsed_start)
+
+        end_raw = self.end_date_raw
+        if isinstance(self.end_date, str):
+            end_raw = self.end_date
+            parsed_end = parse_reading_date(end_raw)
+        else:
+            parsed_end = self.end_date
+        object.__setattr__(self, "end_date_raw", end_raw)
+        object.__setattr__(self, "end_date", parsed_end)
+
+        if not isinstance(self.total_loss, Decimal):
+            if self.total_loss_raw is None and self.total_loss is not None:
+                object.__setattr__(self, "total_loss_raw", self.total_loss)
+            object.__setattr__(
+                self,
+                "total_loss",
+                _optional_decimal(
+                    self.total_loss_raw
+                    if self.total_loss_raw is not None
+                    else self.total_loss
+                ),
+            )
+        if not isinstance(self.average_flow, Decimal):
+            if self.average_flow_raw is None and self.average_flow is not None:
+                object.__setattr__(self, "average_flow_raw", self.average_flow)
+            object.__setattr__(
+                self,
+                "average_flow",
+                _optional_decimal(
+                    self.average_flow_raw
+                    if self.average_flow_raw is not None
+                    else self.average_flow
+                ),
+            )
+
+    @property
+    def start_date_invalid(self) -> bool:
+        """Whether OCEA supplied a start date that could not be parsed."""
+        return self.start_date_raw is not None and self.start_date is None
+
+    @property
+    def end_date_invalid(self) -> bool:
+        """Whether OCEA supplied an end date that could not be parsed."""
+        return self.end_date_raw is not None and self.end_date is None
+
+    @property
+    def total_loss_invalid(self) -> bool:
+        """Whether OCEA supplied a total loss that could not be parsed."""
+        return self.total_loss_raw is not None and self.total_loss is None
+
+    @property
+    def average_flow_invalid(self) -> bool:
+        """Whether OCEA supplied an average flow that could not be parsed."""
+        return self.average_flow_raw is not None and self.average_flow is None
+
+    @classmethod
+    def from_api(cls, data: Mapping[str, object]) -> OCEADwellingAlert:
+        """Validate fields used to describe and associate a dwelling alert."""
+        _validate_fields(
+            data,
+            {
+                "typeAlerte": (str, type(None)),
+                "numeroSerieAppareil": (str, type(None)),
+                "fluide": (str, type(None)),
+                "dateDebut": (str, type(None)),
+                "dateFin": (str, type(None)),
+                "niveau": (str, type(None)),
+                "emplacementAppareil": (str, type(None)),
+                "perteTotale": (str, int, float, type(None)),
+                "debitMoyen": (str, int, float, type(None)),
+            },
+        )
+        category = data.get("typeAlerte")
+        level = data.get("niveau")
+        fluid = data.get("fluide")
+        return cls(
+            category=category if isinstance(category, str) else None,
+            serial_number=_optional_string(data, "numeroSerieAppareil", context="alert"),
+            fluid=fluid if isinstance(fluid, str) else None,
+            start_date=_optional_string(data, "dateDebut", context="alert"),
+            end_date=_optional_string(data, "dateFin", context="alert"),
+            level=level if isinstance(level, str) else None,
+            location=_optional_string(data, "emplacementAppareil", context="alert"),
+            total_loss=_optional_decimal(data.get("perteTotale")),
+            average_flow=_optional_decimal(data.get("debitMoyen")),
+            start_date_raw=_optional_string(data, "dateDebut", context="alert"),
+            end_date_raw=_optional_string(data, "dateFin", context="alert"),
+            total_loss_raw=data.get("perteTotale") if isinstance(
+                data.get("perteTotale"), (str, int, float)
+            ) else None,
+            average_flow_raw=data.get("debitMoyen") if isinstance(
+                data.get("debitMoyen"), (str, int, float)
+            ) else None,
+        )
 
 
 class OCEAConsumptionBase(TypedDict, total=False):
@@ -166,6 +309,7 @@ class OCEAPdsData:
     id: str
     fluid: str | None
     raw: Mapping[str, object] = field(repr=False, compare=False)
+    location: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _required_pds_identifier({"id": self.id}, "id"))
@@ -173,7 +317,12 @@ class OCEAPdsData:
     @classmethod
     def from_api(cls, data: OCEAPdsResponse) -> OCEAPdsData:
         """Convert a validated point of measurement."""
-        return cls(_required_pds_identifier(data, "id"), data.get("fluide"), data)
+        return cls(
+            _required_pds_identifier(data, "id"),
+            data.get("fluide"),
+            data,
+            _optional_string(data, "emplacement", context="PDS"),
+        )
 
     def as_meter(self, device: OCEADeviceData | None) -> OCEAMeter:
         """Validate selected meter metadata and attach the matching device."""
@@ -185,17 +334,45 @@ class OCEADeviceData:
     """Device response matched to a measurement point."""
 
     pds_id: str
+    device_id: str
     raw: Mapping[str, object] = field(repr=False, compare=False)
+    serial_number: str
+    installation_date: str | None = None
+    installation_date_valid: bool = True
+    correction_factor: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "pds_id", _required_pds_identifier({"pdsId": self.pds_id}, "pdsId")
         )
+        object.__setattr__(
+            self, "device_id", _required_device_identifier({"id": self.device_id})
+        )
+        object.__setattr__(
+            self,
+            "serial_number",
+            _required_device_serial_number({"numeroSerie": self.serial_number}),
+        )
 
     @classmethod
     def from_api(cls, data: OCEADeviceResponse) -> OCEADeviceData:
-        """Convert a validated device response."""
-        return cls(_required_pds_identifier(data, "pdsId"), data)
+        """Convert a device while keeping its identity distinct from its PDS."""
+        return cls(
+            pds_id=_required_pds_identifier(data, "pdsId"),
+            device_id=_required_device_identifier(data),
+            raw=data,
+            serial_number=_required_device_serial_number(data),
+            installation_date=_optional_presentation_string(data, "datePose"),
+            installation_date_valid=(
+                data.get("datePose") is None or isinstance(data.get("datePose"), str)
+            ),
+            correction_factor=(
+                value
+                if isinstance((value := data.get("fc")), (int, float))
+                and not isinstance(value, bool)
+                else None
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,7 +441,7 @@ def _optional_decimal(value: object) -> Decimal | None:
     """Convert optional numeric metadata and report invalid supplied values."""
     result = _decimal(value)
     if value is not None and result is None:
-        _LOGGER.warning("Invalid optional consumption value")
+        _LOGGER.warning("Invalid optional numeric value")
     return result
 
 
@@ -386,6 +563,7 @@ def is_pds_response(data: dict[str, object]) -> TypeGuard[OCEAPdsResponse]:
         data,
         {
             "fluide": (str, type(None)),
+            "emplacement": (str, type(None)),
         },
     )
     return True
@@ -394,6 +572,8 @@ def is_pds_response(data: dict[str, object]) -> TypeGuard[OCEAPdsResponse]:
 def is_device_response(data: dict[str, object]) -> TypeGuard[OCEADeviceResponse]:
     """Validate fields used from a device response."""
     _required_pds_identifier(data, "pdsId")
+    _required_device_identifier(data)
+    _required_device_serial_number(data)
     return True
 
 
@@ -695,6 +875,22 @@ def _optional_identifier(
     return value.strip()
 
 
+def _required_device_identifier(data: Mapping[str, object]) -> str:
+    """Return OCEA's nonempty device ID unchanged."""
+    value = data.get("id")
+    if not isinstance(value, str) or not value.strip():
+        raise OCEADataError("Invalid device identifier")
+    return value
+
+
+def _required_device_serial_number(data: Mapping[str, object]) -> str:
+    """Return a physical device's nonempty serial number unchanged."""
+    value = data.get("numeroSerie")
+    if not isinstance(value, str) or not value.strip():
+        raise OCEADataError("Invalid device serial number")
+    return value
+
+
 def _required_identifier(
     data: Mapping[str, object], key: str, description: str
 ) -> str:
@@ -749,9 +945,34 @@ class OCEAMeter:
     """OCEA PDS enriched with its installed device metadata."""
 
     pds: OCEAPds
+    device_id: str | None = None
     serial_number: str | None = None
     installation_date: str | None = None
     correction_factor: float | None = None
+    device_suggested_area: str | None = DEFAULT_DEVICE_AREA
+
+    def __post_init__(self) -> None:
+        """Keep optional device metadata paired and valid when present."""
+        if self.device_id is None:
+            if self.serial_number is not None:
+                raise OCEADataError("Serial number without a physical device")
+            object.__setattr__(self, "device_suggested_area", None)
+            return
+        object.__setattr__(
+            self, "device_id", _required_device_identifier({"id": self.device_id})
+        )
+        if self.serial_number is None:
+            raise OCEADataError("Invalid device serial number")
+        object.__setattr__(
+            self,
+            "serial_number",
+            _required_device_serial_number({"numeroSerie": self.serial_number}),
+        )
+        object.__setattr__(
+            self,
+            "device_suggested_area",
+            resolve_device_suggested_area((self.device_suggested_area,)),
+        )
 
     @property
     def identifier(self) -> str:
@@ -771,7 +992,17 @@ class OCEAMeter:
         device = device_data if device_data is not None else {}
         return cls(
             pds=pds,
-            serial_number=_optional_string(device, "numeroSerie"),
+            device_id=(
+                _required_device_identifier(device_data)
+                if device_data is not None
+                else None
+            ),
+            serial_number=(
+                _required_device_serial_number(device_data)
+                if device_data is not None
+                else None
+            ),
             installation_date=_optional_string(device, "datePose"),
             correction_factor=_optional_number(device, "fc"),
+            device_suggested_area=pds.location if device_data is not None else None,
         )

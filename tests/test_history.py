@@ -103,7 +103,12 @@ def _meter(
 ) -> OCEAMeter:
     return OCEAMeter.from_api(
         {"id": pds_id, "fluide": fluid},
-        {"pdsId": pds_id, "datePose": installation_date, "numeroSerie": "example"},
+        {
+            "id": f"device-{pds_id}",
+            "pdsId": pds_id,
+            "datePose": installation_date,
+            "numeroSerie": "example",
+        },
     )
 
 
@@ -2411,7 +2416,12 @@ async def test_invalid_meter_does_not_block_other_meters(hass: HomeAssistant) ->
     bad_meter = _meter(None, CETC_FLUID)
     good_meter = OCEAMeter.from_api(
         {"id": "pds-2", "fluide": "EauChaude"},
-        {"pdsId": "pds-2", "datePose": "2024-03-01"},
+        {
+            "id": "device-2",
+            "pdsId": "pds-2",
+            "numeroSerie": "SERIAL-2",
+            "datePose": "2024-03-01",
+        },
     )
     readings = {
         meter.identifier: _build_meter_data(
@@ -2434,7 +2444,7 @@ async def test_invalid_meter_does_not_block_other_meters(hass: HomeAssistant) ->
         await synchronizer._async_sync()
     add.assert_called_once()
     assert add.call_args.args[1]["name"] == (
-        f"OCEA - local - {_history_id('local', good_meter)[:8]} - Warm water consumption"
+        f"OCEA - local - {good_meter.serial_number} - Warm water consumption"
     )
 
 
@@ -2529,7 +2539,12 @@ async def test_reinstall_restores_separate_dwelling_and_meter_statistics(
         for pds_id in (("shared", "second") if local_id == "local-a" else ("shared",))
     ]
     client.get_appareils.side_effect = lambda payload: [
-        OCEADeviceData.from_api({"pdsId": pds_id, "datePose": "2024-01-01"})
+        OCEADeviceData.from_api({
+            "id": f"device-{pds_id}",
+            "pdsId": pds_id,
+            "numeroSerie": f"serial-{pds_id}",
+            "datePose": "2024-01-01",
+        })
         for pds_id in payload["pdsIds"]
     ]
     client.get_consumptions.return_value = []

@@ -176,13 +176,14 @@ validates account authentication and compares the returned resident identifier
 with the entry's unique ID even if there are no dwellings. Each
 dwelling subentry receives its own coordinator and history manager. The first
 coordinator refresh discovers that dwelling's supported water and CETC meters
-and associated device metadata. Meter discovery is cached for the loaded
-dwelling. A failed initial discovery is retried by that dwelling's coordinator,
-without blocking other dwellings; its entities are added when discovery succeeds.
+and associated device metadata. Inventory is refreshed every five hours; a
+failed or incomplete refresh retains the last valid inventory. A failed initial
+discovery is retried by that dwelling's coordinator, without blocking other
+dwellings; its entities are added when discovery succeeds.
 If every configured dwelling fails its first refresh, Home Assistant retries
 the account setup instead of waiting for the normal polling interval.
 The coordinator then fetches dwelling totals and each discovered
-meter's current-month historical readings on the five-hour interval; these are
+meter's current-month readings on the five-hour interval; these are
 not real-time measurements. Entity platforms
 expose leak estimates and alerts to Home Assistant, while each history manager
 imports dated water and CETC PDS readings and separate dwelling water and CETC
@@ -209,6 +210,37 @@ successful readings from other meters or the dwelling totals. A successful
 response without a leak estimate produces an unknown state rather than
 reporting “no leak.”
 
+When the alerts beta is enabled, each dwelling's alerts use a separate
+coordinator and typed model. Dwelling alerts are exposed at dwelling scope and,
+when confidently associated, by physical device and category. The five
+categories declared by the portal map to stable English keys, while
+unrecognized labels use one `unknown` category entity per device. The portal code does not establish a category-to-fluid
+compatibility matrix, so categories are not suppressed based on fluid. The
+alert inventory stores `device.id`,
+`pdsId`, serial number and fluid separately, and matches alerts by exact serial
+before checking known fluid values and installation-date consistency; a
+missing or `Inconnu` fluid does not block an exact serial match. Incomplete
+inventories and unresolved matches remain unknown rather than implying no
+alert. The dwelling binary sensor keeps every alert and exposes structured
+metadata; per-device binary sensors keep only reliably matched alerts.
+Dates with an explicit timezone retain their offset; naive OCEA timestamps use
+Europe/Paris, with ambiguous or nonexistent DST times rejected rather than
+guessed. Physical-device entities use `device.id`; meter entities remain scoped
+to their dwelling and PDS. The
+integration requires a nonempty `device.id` and
+never infers it from `pdsId`. UUID v4 values are observed for `device.id`, but
+there is no verified independent API contract establishing global uniqueness or
+long-term stability. The integration therefore uses it as the Home Assistant
+physical-device identifier as an operational assumption; if OCEA changes or
+reuses an ID, this can affect device deduplication and entity attachment.
+The established leak unique IDs remain domain-prefixed and separate from alert
+entity IDs.
+
+If every configured dwelling is resolved but all initial consumption
+coordinators encounter temporary failures, the beta alert feeds are still
+initialized independently. Consumption entities remain unavailable until their
+coordinators refresh successfully.
+
 Current-month requests and historical timestamps use `Europe/Paris` as the
 integration's calendar convention, independent of Home Assistant's configured
 timezone. The actual timezone of OCEA's daily aggregation is not established.
@@ -229,7 +261,8 @@ for the same PDS are not considered. Missing or invalid installation dates are
 warned about; with partially valid dates the minimum of those dates is used, which
 may be later than the true earliest installation. If no valid date or matching
 meter is available, requests fall back to the occupation start with a warning.
-Meter discovery remains cached until the integration is reloaded. If a request
+Historical meter discovery refreshes daily, separately from the coordinator's
+five-hour current inventory. If a request
 bound changes, stored values are retained while dwelling and PDS requests respect
 their current bounds, including after a selected meter is replaced. Display names
 include the dwelling ID, the fluid label and `consumption`; PDS names also
@@ -331,10 +364,15 @@ in `test_config_flow.py` and `test_setup.py`; coordinator and sensor behavior in
   dwelling deduplication and the existing history-cache keys remain global.
 - A dwelling subentry owns its coordinator, entities and history cache. Removing
   one subentry must not remove another dwelling's cache or Recorder statistics.
-- PDS discovery is cached for the lifetime of the loaded entry. Reload the
-  integration to synchronize meter additions or removals.
-- Keep the polling interval at five hours unless a separately requested and
-  tested behavior change says otherwise.
+- PDS and device discovery refreshes with the consumption coordinator every
+  five hours. Complete discoveries replace the current inventory; failed or
+  incomplete refreshes retain the last valid inventory.
+- Device areas are suggested from PDS locations (`autre` when absent). If one
+  device has multiple distinct known PDS locations, suggest `autre`; a missing
+  location does not override a single known location. Home Assistant must
+  retain any area or name customized by the user.
+- Keep the consumption coordinator polling interval at five hours and alert
+  coordinators at 15 minutes; do not expose these intervals as user options.
 
 When behavior or module ownership changes, update this document alongside the
 affected implementation and tests.

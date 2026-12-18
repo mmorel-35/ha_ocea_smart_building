@@ -10,8 +10,13 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 from aiohttp import web
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.ocea_smart_building.const import UA
+from custom_components.ocea_smart_building.alert_coordinator import (
+    OCEADwellingAlertCoordinator,
+)
+from custom_components.ocea_smart_building.const import DOMAIN, UA
 from custom_components.ocea_smart_building.ocea import (
     OCEAAddress,
     OCEAApiClient,
@@ -21,6 +26,7 @@ from custom_components.ocea_smart_building.ocea import (
     OCEAResident,
 )
 from custom_components.ocea_smart_building.ocea.const import MAX_CONCURRENT_API_REQUESTS
+from custom_components.ocea_smart_building.ocea.models import OCEADwellingAlert
 
 pytestmark = pytest.mark.usefixtures("local_http_only")
 
@@ -115,6 +121,111 @@ def _client(session):
         "resident@example.com", "placeholder-password",
         user_agent=UA, session=session,
     )
+
+
+async def test_current_alert_reads(aiohttp_server, monkeypatch):
+    """Read alert classifications and serials without logging raw payloads."""
+    state = {"api_response": [{"typeAlerte": "Fuite", "numeroSerieAppareil": "meter-1"}]}
+    await _server(aiohttp_server, monkeypatch, state)
+    async with aiohttp.ClientSession() as session:
+        client = _client(session)
+        client._auth._access_token = "placeholder"
+        assert await client.get_current_dwelling_alerts("dwelling / 1") == [
+            OCEADwellingAlert("Fuite", "meter-1")
+        ]
+    assert state["raw_paths"] == ["/api/v1/local/dwelling%20%2F%201/alertes/encours"]
+
+
+async def test_alert_coordinator_queries_only_the_dwelling(
+    hass: HomeAssistant, aiohttp_server, monkeypatch
+):
+    """Fetch threshold alerts through the dwelling feed without an account request."""
+    state = {
+        "api_response": [{"typeAlerte": "Depassement", "numeroSerieAppareil": "meter-1"}]
+    }
+    await _server(aiohttp_server, monkeypatch, state)
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    async with aiohttp.ClientSession() as session:
+        client = _client(session)
+        client._auth._access_token = "placeholder"
+        coordinator = OCEADwellingAlertCoordinator(hass, entry, client, "dwelling")
+        assert await coordinator._async_update_data() == (
+            OCEADwellingAlert("Depassement", "meter-1"),
+        )
+    assert state["raw_paths"] == ["/api/v1/local/dwelling/alertes/encours"]
+
+
+@pytest.mark.parametrize("response", [None, {}, [None], [{"numeroSerieAppareil": 42}]])
+async def test_invalid_alert_response_is_not_an_empty_list(aiohttp_server, monkeypatch, response):
+    """Malformed or incomplete list items cannot be mistaken for a clear."""
+    state = {"api_response": response}
+    await _server(aiohttp_server, monkeypatch, state)
+    async with aiohttp.ClientSession() as session:
+        client = _client(session)
+        client._auth._access_token = "placeholder"
+        with pytest.raises(OCEAApiError):
+            await client.get_current_dwelling_alerts("dwelling")
+
+
+async def test_device_list_marks_skipped_items_incomplete(aiohttp_server, monkeypatch):
+    """A malformed device row cannot make an alert inventory appear complete."""
+    state = {
+        "api_response": [
+            {"id": "device-a", "pdsId": "pds-a", "numeroSerie": "serial-a"},
+            {"id": "device-b", "pdsId": 42, "numeroSerie": "serial-b"},
+        ]
+    }
+    await _server(aiohttp_server, monkeypatch, state)
+    async with aiohttp.ClientSession() as session:
+        client = _client(session)
+        client._auth._access_token = "placeholder"
+        devices = await client.get_appareils({"pdsIds": ["pds-a", "pds-b"]})
+    assert len(devices) == 1
+    assert devices[0].device_id == "device-a"
+    assert devices.complete is False
+
+
+@pytest.mark.parametrize(
+    "invalid_device",
+    [
+        {"id": "device-b", "pdsId": "pds-b"},
+        {"id": "device-b", "pdsId": "pds-b", "numeroSerie": None},
+        {"id": "device-b", "pdsId": "pds-b", "numeroSerie": ""},
+        {"id": "device-b", "pdsId": "pds-b", "numeroSerie": " \t "},
+        {"id": "device-b", "pdsId": "pds-b", "numeroSerie": 42},
+    ],
+)
+async def test_device_list_rejects_missing_or_invalid_serials(
+    aiohttp_server, monkeypatch, invalid_device
+):
+    """Do not accept an invalid physical device or report a complete inventory."""
+    state = {
+        "api_response": [
+            {"id": "device-a", "pdsId": "pds-a", "numeroSerie": "serial-a"},
+            invalid_device,
+        ]
+    }
+    await _server(aiohttp_server, monkeypatch, state)
+    async with aiohttp.ClientSession() as session:
+        client = _client(session)
+        client._auth._access_token = "placeholder"
+        devices = await client.get_appareils({"pdsIds": ["pds-a", "pds-b"]})
+
+    assert [device.device_id for device in devices] == ["device-a"]
+    assert devices.complete is False
+
+
+async def test_alert_no_content_is_not_an_empty_list(aiohttp_server, monkeypatch):
+    """Do not assume the portal's 204 response means no active alerts."""
+    state = {"api_statuses": [204]}
+    await _server(aiohttp_server, monkeypatch, state)
+    async with aiohttp.ClientSession() as session:
+        client = _client(session)
+        client._auth._access_token = "placeholder"
+        with pytest.raises(OCEAApiError) as error:
+            await client.get_current_dwelling_alerts("dwelling")
+    assert error.value.status == 204
 
 
 @pytest.mark.parametrize("separator", ["#", "?"])
