@@ -137,6 +137,8 @@ Before presenting a change as complete, run:
 ```bash
 uv sync --locked --group dev
 uv run --locked python -m pytest -q
+uv run --locked ruff check custom_components tests
+uv run --locked python -m mypy
 uv run --locked python -m compileall -q custom_components tests ocea_cli.py
 python3 -m json.tool custom_components/ocea_smart_building/manifest.json >/dev/null
 python3 -m json.tool custom_components/ocea_smart_building/strings.json >/dev/null

@@ -44,8 +44,11 @@ def _assert_ci_quality_gate(workflow: str) -> None:
     assert "ruff==0.16.1" not in workflow
     assert "ruff check custom_components tests" in workflow
     assert "mypy==1.18.2" not in workflow
-    assert "python -m mypy --strict --disallow-any-explicit --follow-imports=silent" in workflow
-    assert "custom_components/ocea_smart_building/ocea" in workflow
+    assert "python -m mypy" in workflow
+    assert "--strict" not in workflow
+    assert "--disallow-any-explicit" not in workflow
+    assert "--follow-imports=silent" not in workflow
+    assert "custom_components/ocea_smart_building/ocea" not in workflow
     assert "pytest-cov==7.1.0" not in workflow
     assert "--cov=custom_components.ocea_smart_building.ocea" in workflow
     assert "python3 scripts/check_ocea_coverage.py" in workflow
@@ -102,6 +105,11 @@ def test_pyproject_and_lockfile_define_the_development_environment() -> None:
     assert "openapi-spec-validator==0.7.2" in dev
     assert "mypy==1.18.2" in dev
     assert "ruff==0.16.1" in dev
+    mypy = pyproject["tool"]["mypy"]
+    assert mypy["strict"] is True
+    assert mypy["disallow_any_explicit"] is True
+    assert mypy["follow_imports"] == "silent"
+    assert mypy["files"] == ["custom_components/ocea_smart_building/ocea"]
     assert UV_LOCK_PATH.is_file()
 
 

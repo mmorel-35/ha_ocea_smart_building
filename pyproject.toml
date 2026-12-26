@@ -27,3 +27,9 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 pythonpath = ["."]
+
+[tool.mypy]
+strict = true
+disallow_any_explicit = true
+follow_imports = "silent"
+files = ["custom_components/ocea_smart_building/ocea"]

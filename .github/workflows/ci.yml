@@ -64,8 +64,7 @@ jobs:
       - name: Type-check OCEA client
         run: >-
           uv run --locked --python 3.14.2
-          python -m mypy --strict --disallow-any-explicit --follow-imports=silent
-          custom_components/ocea_smart_building/ocea
+          python -m mypy
 
       - name: Check Python compilation
         run: uv run --locked --python 3.14.2 python -m compileall -q custom_components tests ocea_cli.py
