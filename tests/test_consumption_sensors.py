@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
@@ -92,7 +92,7 @@ def test_meter_data_builder_aggregates_one_meter_response() -> None:
 
 def test_current_month_payload_uses_requested_calendar_date() -> None:
     """Test the API payload represents the OCEA calendar month."""
-    assert _current_month_payload(datetime(2026, 9, 16, tzinfo=timezone.utc)) == {
+    assert _current_month_payload(datetime(2026, 9, 16, tzinfo=UTC)) == {
         "debut": "2026-09-01T00:00:00.000Z",
         "fin": "2026-09-16T23:59:59.999Z",
         "granularity": "Day",
@@ -102,11 +102,11 @@ def test_current_month_payload_uses_requested_calendar_date() -> None:
 @pytest.mark.parametrize(
     ("now", "start", "end"),
     [
-        (datetime(2023, 12, 31, 23, tzinfo=timezone.utc), "2024-01-01", "2024-01-01"),
-        (datetime(2024, 2, 29, 22, tzinfo=timezone.utc), "2024-02-01", "2024-02-29"),
-        (datetime(2024, 2, 29, 23, tzinfo=timezone.utc), "2024-03-01", "2024-03-01"),
-        (datetime(2024, 3, 30, 23, tzinfo=timezone.utc), "2024-03-01", "2024-03-31"),
-        (datetime(2024, 10, 26, 22, tzinfo=timezone.utc), "2024-10-01", "2024-10-27"),
+        (datetime(2023, 12, 31, 23, tzinfo=UTC), "2024-01-01", "2024-01-01"),
+        (datetime(2024, 2, 29, 22, tzinfo=UTC), "2024-02-01", "2024-02-29"),
+        (datetime(2024, 2, 29, 23, tzinfo=UTC), "2024-03-01", "2024-03-01"),
+        (datetime(2024, 3, 30, 23, tzinfo=UTC), "2024-03-01", "2024-03-31"),
+        (datetime(2024, 10, 26, 22, tzinfo=UTC), "2024-10-01", "2024-10-27"),
     ],
 )
 def test_current_month_payload_at_paris_calendar_boundaries(
@@ -452,7 +452,7 @@ def test_latest_instant_respects_explicit_offsets() -> None:
         {"date": "2026-09-10T10:30:00Z", "valeur": 2, "fuiteEstimee": "0,2"},
     ]})
     reading = _build_meter_data(meter, response)
-    assert reading.latest_date == datetime(2026, 9, 10, 10, 30, tzinfo=timezone.utc)
+    assert reading.latest_date == datetime(2026, 9, 10, 10, 30, tzinfo=UTC)
     assert reading.estimated_leak == Decimal("0.2")
 
 
@@ -465,7 +465,7 @@ def test_latest_instant_orders_both_folds_of_autumn_clock_change() -> None:
     ]})
     reading = _build_meter_data(meter, response)
     assert reading.latest_date == datetime(
-        2024, 10, 27, 1, 15, tzinfo=timezone.utc
+        2024, 10, 27, 1, 15, tzinfo=UTC
     )
     assert reading.estimated_leak == Decimal("0.2")
 

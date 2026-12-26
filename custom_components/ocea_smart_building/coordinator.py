@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -144,7 +144,7 @@ def _build_meter_data(meter: OCEAMeter, response: OCEAConsumptionSeries) -> OCEA
         elif instants:
             _, latest_item = max(
                 enumerate(instants),
-                key=lambda pair: (pair[1][0].astimezone(timezone.utc), pair[0]),
+                key=lambda pair: (pair[1][0].astimezone(UTC), pair[0]),
             )[1]
             latest_date = latest_item.date
         else:

@@ -7,7 +7,7 @@ import asyncio
 import logging
 import subprocess
 import sys
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -256,7 +256,7 @@ def test_default_period_uses_local_month(monkeypatch, capsys):
     class FixedDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
-            return cls(2024, 2, 29, 12, tzinfo=timezone.utc)
+            return cls(2024, 2, 29, 12, tzinfo=UTC)
 
         def astimezone(self, tz=None):
             return self

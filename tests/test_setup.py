@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import MappingProxyType
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -633,7 +633,7 @@ async def test_account_models_preserve_occupations_and_runtime_identity(
         ],
     )
     entry.add_to_hass(hass)
-    occupation = OCEAOccupation(datetime(2020, 1, 1, tzinfo=timezone.utc), None, True)
+    occupation = OCEAOccupation(datetime(2020, 1, 1, tzinfo=UTC), None, True)
     resident = OCEAResident.from_api({
         "resident": {"id": "resident-id"},
         "occupations": [

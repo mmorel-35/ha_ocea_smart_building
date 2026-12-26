@@ -159,9 +159,9 @@ and `uv.lock`.
 
 ```bash
 uv sync --locked --group dev
-uv run python -m pytest -q
-uv run ruff check custom_components tests
-uv run python -m compileall -q custom_components tests ocea_cli.py
+uv run --locked python -m pytest -q
+uv run --locked ruff check custom_components tests
+uv run --locked python -m compileall -q custom_components tests ocea_cli.py
 ```
 
 Refresh the lockfile only when dependencies intentionally change:

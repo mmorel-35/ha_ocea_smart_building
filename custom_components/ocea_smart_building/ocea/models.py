@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Literal, NotRequired, Required, TypedDict, TypeGuard, cast
@@ -289,7 +289,7 @@ def parse_reading_date(value: object) -> date | datetime | None:
     valid = [
         candidate
         for candidate in candidates
-        if candidate.astimezone(timezone.utc).astimezone(OCEA_TIME_ZONE).replace(tzinfo=None) == parsed
+        if candidate.astimezone(UTC).astimezone(OCEA_TIME_ZONE).replace(tzinfo=None) == parsed
     ]
     if not valid or (len(valid) == 2 and valid[0].utcoffset() != valid[1].utcoffset()):
         return None

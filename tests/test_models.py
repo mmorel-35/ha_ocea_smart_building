@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -64,7 +64,7 @@ def test_consumption_values_are_finite_decimals(raw, expected) -> None:
         ("2026-01-02", date(2026, 1, 2)),
         ("2026-01-02T03:04:05", datetime(2026, 1, 2, 3, 4, 5, tzinfo=ZoneInfo("Europe/Paris"))),
         ("2026-07-02T03:04:05", datetime(2026, 7, 2, 3, 4, 5, tzinfo=ZoneInfo("Europe/Paris"))),
-        ("2026-01-02T03:04:05Z", datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)),
+        ("2026-01-02T03:04:05Z", datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)),
         ("2026-01-02T03:04:05+02:00",
          datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=2)))),
         ("2026-03-29T02:30:00", None),
@@ -75,7 +75,7 @@ def test_consumption_values_are_finite_decimals(raw, expected) -> None:
         ("2026-10-25T02:30:00+01:00", datetime(2026, 10, 25, 2, 30, tzinfo=timezone(timedelta(hours=1)))),
         ("2024-02-29", date(2024, 2, 29)),
         ("2025-02-29", None),
-        ("2024-12-31T23:59:59Z", datetime(2024, 12, 31, 23, 59, 59, tzinfo=timezone.utc)),
+        ("2024-12-31T23:59:59Z", datetime(2024, 12, 31, 23, 59, 59, tzinfo=UTC)),
         ("invalid", None),
         (None, None),
         (False, None),
@@ -269,7 +269,7 @@ def test_invalid_pds_factor_is_an_explicit_error() -> None:
 )
 def test_occupation_status(start: object, end: object, expected: OccupationStatus) -> None:
     occupation = OCEAOccupation.from_api({"dateDebut": start, "dateFin": end})
-    assert occupation.status(datetime(2026, 1, 1, tzinfo=timezone.utc)) == expected
+    assert occupation.status(datetime(2026, 1, 1, tzinfo=UTC)) == expected
 
 
 def test_occupation_preserves_offset_and_compares_instants() -> None:
@@ -281,23 +281,23 @@ def test_occupation_preserves_offset_and_compares_instants() -> None:
     assert occupation.start is not None
     assert occupation.start.date() == date(2026, 1, 1)
     assert occupation.start.utcoffset() == timedelta(hours=1)
-    assert occupation.status(datetime(2025, 12, 31, 22, 59, tzinfo=timezone.utc)) is (
+    assert occupation.status(datetime(2025, 12, 31, 22, 59, tzinfo=UTC)) is (
         OccupationStatus.FUTURE
     )
-    assert occupation.status(datetime(2025, 12, 31, 23, tzinfo=timezone.utc)) is (
+    assert occupation.status(datetime(2025, 12, 31, 23, tzinfo=UTC)) is (
         OccupationStatus.UNKNOWN
     )
-    assert occupation.status(datetime(2026, 1, 1, 0, tzinfo=timezone.utc)) is (
+    assert occupation.status(datetime(2026, 1, 1, 0, tzinfo=UTC)) is (
         OccupationStatus.CURRENT
     )
-    assert occupation.status(datetime(2026, 1, 1, 23, 1, tzinfo=timezone.utc)) is (
+    assert occupation.status(datetime(2026, 1, 1, 23, 1, tzinfo=UTC)) is (
         OccupationStatus.ENDED
     )
 
 
 def test_occupation_missing_end_is_unknown() -> None:
     occupation = OCEAOccupation.from_api({"dateDebut": "2024-01-01T00:00:00Z"})
-    assert occupation.status(datetime(2026, 1, 1, tzinfo=timezone.utc)) is OccupationStatus.UNKNOWN
+    assert occupation.status(datetime(2026, 1, 1, tzinfo=UTC)) is OccupationStatus.UNKNOWN
 
 
 def test_used_resource_uuid_v4_values_are_preserved() -> None:
@@ -347,7 +347,7 @@ def test_unused_resource_identifiers_do_not_reject_usable_data() -> None:
     occupation = OCEAOccupation.from_api({
         "residentId": [], "dateDebut": "2024-01-01T00:00:00Z", "dateFin": None,
     })
-    assert occupation.status(datetime(2026, 1, 1, tzinfo=timezone.utc)) is OccupationStatus.CURRENT
+    assert occupation.status(datetime(2026, 1, 1, tzinfo=UTC)) is OccupationStatus.CURRENT
     details = OCEADwellingDetails.from_api({"local": {"id": "local", "adresse": {"ville": "Example"}}})
     assert details.address == OCEAAddress(city="Example")
 
@@ -551,7 +551,7 @@ def test_resident_deduplicates_and_does_not_infer_conflicting_statuses() -> None
         ],
     })
     assert len(resident.dwellings) == 1
-    assert resident.dwellings[0].status(datetime(2026, 1, 1, tzinfo=timezone.utc)) is OccupationStatus.UNKNOWN
+    assert resident.dwellings[0].status(datetime(2026, 1, 1, tzinfo=UTC)) is OccupationStatus.UNKNOWN
 
 
 @pytest.mark.parametrize(

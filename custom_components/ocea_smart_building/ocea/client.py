@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from hashlib import blake2b
 from itertools import islice
 from json import JSONDecodeError
-from typing import TypeGuard, TypeVar, cast
+from typing import TypeGuard, cast
 from urllib.parse import quote
 
 from aiohttp import ClientSession, ClientTimeout
@@ -36,7 +36,6 @@ from .models import (
 
 _LOGGER = logging.getLogger(__name__)
 _TIMEOUT = ClientTimeout(total=30)
-_ResponseT = TypeVar("_ResponseT", bound=Mapping[str, object])
 _KNOWN_FIELDS = frozenset({
     "resident", "occupations", "local", "adresse", "id", "logementId",
     "dateDebut", "dateFin", "prenom", "numeroRue", "complement", "codePostal",
@@ -284,29 +283,26 @@ def _list_response(response: object) -> list[dict[str, object]]:
     return [_object_response(item) for item in response]
 
 
-def _validated_response(
+def _validated_response[ResponseT: Mapping[str, object]](
     response: dict[str, object],
-    validate: Callable[[dict[str, object]], TypeGuard[_ResponseT]],
-) -> _ResponseT:
+    validate: Callable[[dict[str, object]], TypeGuard[ResponseT]],
+) -> ResponseT:
     """Return only responses whose known fields have been validated."""
     if not validate(response):
         raise OCEADataError("Invalid API response")
     return response
 
 
-_ModelT = TypeVar("_ModelT")
-
-
-def _validated_items(
+def _validated_items[ResponseT: Mapping[str, object], ModelT](
     response: object,
-    validate: Callable[[dict[str, object]], TypeGuard[_ResponseT]],
-    convert: Callable[[_ResponseT], _ModelT],
+    validate: Callable[[dict[str, object]], TypeGuard[ResponseT]],
+    convert: Callable[[ResponseT], ModelT],
     kind: str,
-) -> list[_ModelT]:
+) -> list[ModelT]:
     """Validate a response list without discarding independent invalid items."""
     if not isinstance(response, list):
         raise OCEADataError("Invalid API list response")
-    items: list[_ModelT] = []
+    items: list[ModelT] = []
     for raw in response:
         try:
             items.append(convert(_validated_response(_object_response(raw), validate)))

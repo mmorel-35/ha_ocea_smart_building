@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import voluptuous as vol
 from aiohttp import ClientError, CookieJar
@@ -116,7 +116,7 @@ async def _dwelling_choices(
         no_address = entry_translations.get(
             f"component.{DOMAIN}.config_subentries.{SUBENTRY_TYPE_DWELLING}.entry_type"
         ) or "Dwelling"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     choices = {}
     for index, dwelling in enumerate(known.values(), 1):
         status = dwelling.status(now).value
